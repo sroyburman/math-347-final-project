@@ -4,4 +4,6 @@ author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
 format: html
 ---
 
+```{r}
 library(hoopR)
+```

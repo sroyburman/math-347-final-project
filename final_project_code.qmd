@@ -5,5 +5,52 @@ format: html
 ---
 
 ```{r}
+# Install packages
+library(tidyverse)
+library(dplyr)
 library(hoopR)
+
+
+# Grab the college player stats
+mbb_box <- load_mbb_player_box(seasons = 2013:2022)
+
+# Clean up the data and select which stats we want to apply to the model
+ncaa_season <- mbb_box %>% 
+  filter(!is.na(minutes), minutes > 0) %>% # Players participated
+  group_by(athlete_id, athlete_display_name, team_short_display_name, season) %>% 
+  summarise(
+    games = n(), # games
+    total_min = sum(minutes, na.rm = TRUE), # mins
+    ftm = sum(free_throws_made, na.rm = TRUE),# free throws made
+    fta = sum(free_throws_attempted, na.rm = TRUE), # free throws attempted
+    stl = sum(steals, na.rm = TRUE), # steals
+    blk = sum(blocks, na.rm = TRUE), # blocks
+    ast = sum(assists, na.rm = TRUE), # assists
+    tov = sum(turnovers, na.rm = TRUE),# turnovers
+    pts = sum(points, na.rm = TRUE), # points
+    threes = sum(three_point_field_goals_made, na.rm = TRUE), # threes made
+    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),# three attempted
+    .groups = "drop"
+  ) %>%
+  # The player must be healthy and actually playing 
+  filter(games >= 10, total_min >= 200) %>%  
+  # Mutate rows to get per game stats, names, and ratios
+  mutate(
+    player_name = athlete_display_name,
+    min_per_game = total_min/games,
+    points_per_game = pts/games,
+    stocks_per_game = (stl+blk)/games, # takeaways per game
+    ast_to_ratio = ast/pmax(tov,1), # assists to turnover ratio
+    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), # free throw %
+    three_pct = threes/pmax(threesAtt,1) # Three point %
+  )
+# Keep only the player's final college season
+ncaa_final <- ncaa_season %>% 
+  group_by(player_name) %>% 
+  filter(season == max(season)) %>% 
+  ungroup()
+
+# Grab the NBA draft history
+draft <- nba_drafthistory()
+
 ```

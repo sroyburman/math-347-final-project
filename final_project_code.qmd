@@ -51,6 +51,62 @@ ncaa_final <- ncaa_season %>%
   ungroup()
 
 # Grab the NBA draft history
-draft <- nba_drafthistory()
+nba_box <- load_nba_player_box(seasons = 2014:2025)
+# Get each player's season stats
+nba_season <- nba_box %>%
+  filter(!is.na(minutes), minutes > 0, season_type == 2) %>% # Regular season participant
+  group_by(athlete_display_name, season) %>%
+  summarise(
+    nba_games = n(),
+    nba_min   = sum(minutes, na.rm = TRUE),
+    nba_pts   = sum(points, na.rm = TRUE),
+    nba_reb   = sum(rebounds, na.rm = TRUE),
+    nba_ast   = sum(assists, na.rm = TRUE),
+    nba_stl   = sum(steals, na.rm = TRUE),
+    nba_blk   = sum(blocks, na.rm = TRUE),
+    nba_tov   = sum(turnovers, na.rm = TRUE),
+    nba_threes = sum(three_point_field_goals_made, na.rm = TRUE),
+    nba_threes_att = sum(three_point_field_goals_attempted, na.rm = TRUE),
+    nba_pm    = sum(as.numeric(plus_minus), na.rm = TRUE),
+    .groups   = "drop"
+  ) %>%
+  mutate(player_name = athlete_display_name)
+
+# Find each player's first NBA season and filter to years 1-3
+nba_years1_3 <- nba_season %>%
+  group_by(player_name) %>%
+  mutate(
+    rookie_season = min(season),
+    draft_year    = rookie_season - 1,
+    nba_year_num  = season - draft_year
+  ) %>%
+  ungroup() %>%
+  filter(draft_year >= 2013, draft_year <= 2022) %>% 
+  filter(nba_year_num >= 1, nba_year_num <= 3) %>%
+  group_by(player_name, draft_year) %>%
+  summarise(
+    total_nba_games = sum(nba_games, na.rm = TRUE),
+    total_nba_min   = sum(nba_min, na.rm = TRUE),
+    nba_pts_pg = sum(nba_pts, na.rm = TRUE) / total_nba_games,
+    nba_stocks_pg = sum(nba_stl + nba_blk, na.rm = TRUE)/ total_nba_games,
+    nba_ast_to_pg = sum(nba_ast, na.rm = TRUE)/pmax(sum(nba_tov, na.rm = TRUE), 1),
+    nba_threes_pct = sum(nba_threes, na.rm = TRUE)/pmax(sum(nba_threes_att, na.rm = TRUE), 1),
+    nba_pm_per_game  = sum(nba_pm, na.rm = TRUE) / total_nba_games,
+    # Hollinger Game Score
+    nba_gmsc_pg = (sum(nba_pts) + 0.7 * sum(nba_reb) + 0.7 * sum(nba_ast) +
+                   sum(nba_stl) + 0.7 * sum(nba_blk) - sum(nba_tov)) / total_nba_games,
+    .groups = "drop"
+  ) %>%
+  filter(total_nba_min >= 250) # Players that participate enough to make an impact on the model
+
+
+# Join the college and NBA datasets together
+model_df <- ncaa_final %>% 
+  inner_join(nba_years1_3, by = c("player_name", "season" = "draft_year")) %>% 
+  mutate(team_id = as.integer(as.factor(team_short_display_name)),
+         across(where(is.numeric), ~ round(.x,2))) %>% 
+  filter(!is.na(ft_pct)) %>% 
+  select(-c("athlete_display_name"))
+ 
 
 ```

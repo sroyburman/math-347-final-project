@@ -1,0 +1,223 @@
+---
+title: "Math 347 Final Project"
+author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
+format: html
+---
+
+# Data Loading
+```{r}
+# Install packages
+library(tidyverse)
+library(dplyr)
+library(hoopR)
+
+
+# Grab the college player stats
+mbb_box <- load_mbb_player_box(seasons = 2013:2022)
+
+# Clean up the data and select which stats we want to apply to the model
+ncaa_season <- mbb_box %>% 
+  filter(!is.na(minutes), minutes > 0) %>% # Players participated
+  group_by(athlete_id, athlete_display_name, team_short_display_name, season) %>% 
+  summarise(
+    games = n(), # games
+    total_min = sum(minutes, na.rm = TRUE), # mins
+    ftm = sum(free_throws_made, na.rm = TRUE),# free throws made
+    fta = sum(free_throws_attempted, na.rm = TRUE),
+    # free throws attempted
+    stl = sum(steals, na.rm = TRUE), # steals
+    blk = sum(blocks, na.rm = TRUE), # blocks
+    ast = sum(assists, na.rm = TRUE), # assists
+    tov = sum(turnovers, na.rm = TRUE),# turnovers
+    pts = sum(points, na.rm = TRUE), # points
+    threes = sum(three_point_field_goals_made, na.rm = TRUE), 
+    # threes made
+    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),
+    # three attempted
+    .groups = "drop"
+  ) %>%
+  # The player must be healthy and actually playing 
+  filter(games >= 10, total_min >= 200) %>%  
+  # Mutate rows to get per game stats, names, and ratios
+  mutate(
+    player_name = athlete_display_name,
+    min_per_game = total_min/games,
+    points_per_game = pts/games,
+    stocks_per_game = (stl+blk)/games, # takeaways per game
+    ast_to_ratio = ast/pmax(tov,1), # assists to turnover ratio
+    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), #free throw %
+    three_pct = threes/pmax(threesAtt,1) # Three point %
+  )
+# Keep only the player's final college season
+ncaa_final <- ncaa_season %>% 
+  group_by(player_name) %>% 
+  filter(season == max(season)) %>% 
+  ungroup()
+
+# Grab the NBA draft history
+nba_box <- load_nba_player_box(seasons = 2014:2025)
+# Get each player's season stats
+nba_season <- nba_box %>%
+  filter(!is.na(minutes), minutes > 0, season_type == 2) %>% # Regular season participant
+  group_by(athlete_display_name, season) %>%
+  summarise(
+    nba_games = n(),
+    nba_min   = sum(minutes, na.rm = TRUE),
+    nba_pts   = sum(points, na.rm = TRUE),
+    nba_reb   = sum(rebounds, na.rm = TRUE),
+    nba_ast   = sum(assists, na.rm = TRUE),
+    nba_stl   = sum(steals, na.rm = TRUE),
+    nba_blk   = sum(blocks, na.rm = TRUE),
+    nba_tov   = sum(turnovers, na.rm = TRUE),
+    nba_threes = sum(three_point_field_goals_made, na.rm = TRUE),
+    nba_threes_att = sum(three_point_field_goals_attempted, na.rm = TRUE),
+    nba_pm    = sum(as.numeric(plus_minus), na.rm = TRUE),
+    .groups   = "drop"
+  ) %>%
+  mutate(player_name = athlete_display_name)
+
+# Find each player's first NBA season and filter to years 1-3
+nba_years1_3 <- nba_season %>%
+  group_by(player_name) %>%
+  mutate(
+    rookie_season = min(season),
+    draft_year    = rookie_season - 1,
+    nba_year_num  = season - draft_year
+  ) %>%
+  ungroup() %>%
+  filter(draft_year >= 2013, draft_year <= 2022) %>% 
+  filter(nba_year_num >= 1, nba_year_num <= 3) %>%
+  group_by(player_name, draft_year) %>%
+  summarise(
+    total_nba_games = sum(nba_games, na.rm = TRUE),
+    total_nba_min   = sum(nba_min, na.rm = TRUE),
+    nba_pts_pg = sum(nba_pts, na.rm = TRUE) / total_nba_games,
+    nba_stocks_pg = sum(nba_stl + nba_blk, na.rm = TRUE)/ total_nba_games,
+    nba_ast_to_pg = sum(nba_ast, na.rm = TRUE)/pmax(sum(nba_tov, na.rm = TRUE), 1),
+    nba_threes_pct = sum(nba_threes, na.rm = TRUE)/pmax(sum(nba_threes_att, na.rm = TRUE), 1),
+    nba_pm_per_game  = sum(nba_pm, na.rm = TRUE) / total_nba_games,
+    # Hollinger Game Score
+    nba_gmsc_pg = (sum(nba_pts) + 0.7 * sum(nba_reb) + 0.7 * sum(nba_ast) +
+                   sum(nba_stl) + 0.7 * sum(nba_blk) - sum(nba_tov)) / total_nba_games,
+    .groups = "drop"
+  ) %>%
+  filter(total_nba_min >= 250) # Players that participate enough to make an impact on the model
+
+
+# Join the college and NBA datasets together
+model_df <- ncaa_final %>% 
+  inner_join(nba_years1_3, by = c("player_name", "season" = "draft_year")) %>% 
+  mutate(team_id = as.integer(as.factor(team_short_display_name)),
+         across(where(is.numeric), ~ round(.x,2))) %>% 
+  filter(!is.na(ft_pct)) %>% 
+  select(-c("athlete_display_name"))
+ 
+
+```
+
+# Exploratory Data Analysis
+```{r}
+head(model_df)
+```
+
+## Which College's send the most players to the NBA
+```{r}
+#Top 5 Schools producing NBA players
+library(dplyr)
+library(ggplot2)
+
+model_df |> count(team_short_display_name,sort = TRUE) |> head(5)
+
+#What Proportion of All NBA players are from these schools in the data
+df = model_df |> count(team_short_display_name,sort = TRUE) |> head(5) 
+
+print(sum(df$n)/nrow(model_df))
+
+#Examining statistics distributions for players from these schools
+top_5 = c('Kentucky','Duke','Arizona','Michigan','Kansas')
+
+top_5_df = model_df[model_df$team_short_display_name %in% top_5,]
+
+#NBA Minutes Played
+ggplot(data = top_5_df,
+       
+       aes(x = team_short_display_name,
+           y = top_5_df$total_nba_min,
+           
+           fill = team_short_display_name)) +
+
+  labs(title = 'Total NBA minutes',
+       x = 'College', 
+       y = 'Total Minutes'
+       ,fill = 'College Team') +
+  geom_col() + 
+  theme_bw()
+
+#NBA Games Played
+ggplot(data = top_5_df,
+       
+       aes(x = team_short_display_name,
+           y = top_5_df$total_nba_games,
+           
+           fill = team_short_display_name)) +
+
+labs(title = 'Total NBA games',x = 'College',y = 'Total games',fill = 'College Team') + geom_col() + 
+  theme_bw()
+
+
+#NBA total points
+top_5_df |> group_by(team_short_display_name) |>
+  
+summarise(total_school_points = sum(pts)) |> 
+  
+  ggplot(aes(x = team_short_display_name,
+             
+             y = total_school_points,
+             
+            fill = team_short_display_name)) + 
+  
+  geom_col() +
+
+  labs(title = 'Total NBA points',
+          x = 'College Team',
+          y = 'Total points',
+          fill = 'College Team') + 
+  theme_bw()
+```
+
+## Analysis of player's college statistics impact on NBA career
+```{r}
+#How does a players college stats influence their nba games played and minutes played
+
+#College PPG vs Total NBA games
+model_df |> ggplot(aes(x = points_per_game,
+                       y = total_nba_games)) +
+                      geom_point(col = 'purple') +
+                      labs(title = 'College PPG vs NBA Games',x = 'College PPG',y = 'NBA Games') + 
+  theme_bw()
+
+#College PPG vs NBA PPG
+model_df |> ggplot(aes(x = points_per_game,
+                       y = nba_pts_pg)) +
+                      geom_point(col = 'skyblue') +
+                      labs(title = 'College PPG vs NBA PPG',x = 'College PPG',y = 'NBA PPG') + 
+  theme_bw()
+
+#With the rise in 3 point shooting another thing to investigate is does a players college 3 pt. % impact how many minutes and games they play in the NBA
+
+#College PPG vs Total NBA games
+model_df |> ggplot(aes(x = three_pct,
+                       y = total_nba_games)) +
+                      geom_point(col = 'orange') +
+                      labs(title = 'College 3% vs NBA Games',x = 'College 3%',y = 'NBA Games') + 
+  theme_bw()
+
+#College 3% vs NBA Minutes
+model_df |> ggplot(aes(x = three_pct,
+                       y = total_nba_min)) +
+                      geom_point(col = 'red') +
+                      labs(title = 'College 3% vs NBA Minutes',x = 'College 3%',y = 'NBA Minutes') + 
+  theme_bw()
+
+```
+

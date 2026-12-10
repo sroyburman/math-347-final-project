@@ -4,109 +4,328 @@ author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
 format: html
 ---
 
-```{r}
+{r}
 # Install packages
 library(tidyverse)
 library(dplyr)
 library(hoopR)
 
 
-# Grab the college player stats
+# Load NCAA player box scores
 mbb_box <- load_mbb_player_box(seasons = 2013:2022)
 
-# Clean up the data and select which stats we want to apply to the model
-ncaa_season <- mbb_box %>% 
-  filter(!is.na(minutes), minutes > 0) %>% # Players participated
-  group_by(athlete_id, athlete_display_name, team_short_display_name, season) %>% 
-  summarise(
-    games = n(), # games
-    total_min = sum(minutes, na.rm = TRUE), # mins
-    ftm = sum(free_throws_made, na.rm = TRUE),# free throws made
-    fta = sum(free_throws_attempted, na.rm = TRUE), # free throws attempted
-    stl = sum(steals, na.rm = TRUE), # steals
-    blk = sum(blocks, na.rm = TRUE), # blocks
-    ast = sum(assists, na.rm = TRUE), # assists
-    tov = sum(turnovers, na.rm = TRUE),# turnovers
-    pts = sum(points, na.rm = TRUE), # points
-    threes = sum(three_point_field_goals_made, na.rm = TRUE), # threes made
-    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),# three attempted
-    .groups = "drop"
+# Load NBA player box scores
+nba_box <- load_nba_player_box(seasons = 2008:2025)
+
+# Aggregate NCAA statistics by player and season
+ncaa_season <- mbb_box %>%
+  filter(!is.na(minutes), minutes > 0) %>%
+  group_by(
+    athlete_id,
+    athlete_display_name,
+    team_short_display_name,
+    season
   ) %>%
-  # The player must be healthy and actually playing 
-  filter(games >= 10, total_min >= 200) %>%  
-  # Mutate rows to get per game stats, names, and ratios
+  summarise(
+    games = n(),
+    total_min = sum(minutes),
+    
+    # Scoring
+    pts = sum(points),
+    fgm = sum(field_goals_made),
+    fga = sum(field_goals_attempted),
+    
+    # Free throws
+    ftm = sum(free_throws_made),
+    fta = sum(free_throws_attempted),
+    
+    # Three-point shooting
+    threes = sum(three_point_field_goals_made),
+    threesAtt = sum(three_point_field_goals_attempted),
+    
+    # Other box-score statistics
+    reb = sum(rebounds),
+    ast = sum(assists),
+    tov = sum(turnovers),
+    stl = sum(steals),
+    blk = sum(blocks),
+    
+    .groups = "drop"
+  )
+
+# Identify each player's final collegiate season
+
+ncaa_final <- ncaa_season %>%
+  group_by(athlete_id) %>%
+  filter(season == max(season)) %>%
+  ungroup() %>%
+  filter(
+    games >= 10,
+    total_min >= 200
+  )
+
+# Construct collegiate performance metrics
+
+ncaa_final <- ncaa_final %>%
   mutate(
     player_name = athlete_display_name,
-    min_per_game = total_min/games,
-    points_per_game = pts/games,
-    stocks_per_game = (stl+blk)/games, # takeaways per game
-    ast_to_ratio = ast/pmax(tov,1), # assists to turnover ratio
-    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), # free throw %
-    three_pct = threes/pmax(threesAtt,1) # Three point %
+    
+    # Per-game statistics
+    min_per_game = total_min / games,
+    points_per_game = pts / games,
+    stocks_per_game = (stl + blk) / games,
+    
+    # Per-40-minute statistics
+    points_per_40 = 40 * pts / total_min,
+    rebounds_per_40 = 40 * reb / total_min,
+    assists_per_40 = 40 * ast / total_min,
+    turnovers_per_40 = 40 * tov / total_min,
+    steals_per_40 = 40 * stl / total_min,
+    blocks_per_40 = 40 * blk / total_min,
+    three_att_per_40 = 40 * threesAtt / total_min,
+    
+    # Raw shooting percentages
+    ft_pct_raw = ifelse(
+      fta > 0,
+      ftm / fta,
+      NA_real_
+    ),
+    
+    three_pct_raw = ifelse(
+      threesAtt > 0,
+      threes / threesAtt,
+      NA_real_
+    ),
+    
+    # Bayesian shrinkage of shooting percentages
+    ft_pct = (ftm + 14) / (fta + 20),
+    three_pct = (threes + 7) / (threesAtt + 20),
+    
+    # True shooting percentage
+    ts_pct = ifelse(
+      fga + 0.44 * fta > 0,
+      pts / (2 * (fga + 0.44 * fta)),
+      NA_real_
+    ),
+    
+    # Retain original assist-to-turnover metric
+    ast_to_ratio = ast / pmax(tov, 1)
   )
-# Keep only the player's final college season
-ncaa_final <- ncaa_season %>% 
-  group_by(player_name) %>% 
-  filter(season == max(season)) %>% 
-  ungroup()
 
-# Grab the NBA draft history
-nba_box <- load_nba_player_box(seasons = 2014:2025)
-# Get each player's season stats
-nba_season <- nba_box %>%
-  filter(!is.na(minutes), minutes > 0, season_type == 2) %>% # Regular season participant
-  group_by(athlete_display_name, season) %>%
-  summarise(
-    nba_games = n(),
-    nba_min   = sum(minutes, na.rm = TRUE),
-    nba_pts   = sum(points, na.rm = TRUE),
-    nba_reb   = sum(rebounds, na.rm = TRUE),
-    nba_ast   = sum(assists, na.rm = TRUE),
-    nba_stl   = sum(steals, na.rm = TRUE),
-    nba_blk   = sum(blocks, na.rm = TRUE),
-    nba_tov   = sum(turnovers, na.rm = TRUE),
-    nba_threes = sum(three_point_field_goals_made, na.rm = TRUE),
-    nba_threes_att = sum(three_point_field_goals_attempted, na.rm = TRUE),
-    nba_pm    = sum(as.numeric(plus_minus), na.rm = TRUE),
-    .groups   = "drop"
-  ) %>%
-  mutate(player_name = athlete_display_name)
+grep(
+  "field_goal|free_throw|rebound|foul|athlete_id",
+  names(nba_box),
+  value = TRUE
+)
 
-# Find each player's first NBA season and filter to years 1-3
-nba_years1_3 <- nba_season %>%
-  group_by(player_name) %>%
+# Filter to regular-season NBA appearances
+
+nba_clean <- nba_box %>%
+  filter(
+    !is.na(minutes),
+    minutes > 0,
+    season_type == 2
+  )
+
+# Calculate Hollinger Game Score
+
+nba_clean <- nba_clean %>%
   mutate(
-    rookie_season = min(season),
-    draft_year    = rookie_season - 1,
-    nba_year_num  = season - draft_year
-  ) %>%
-  ungroup() %>%
-  filter(draft_year >= 2013, draft_year <= 2022) %>% 
-  filter(nba_year_num >= 1, nba_year_num <= 3) %>%
-  group_by(player_name, draft_year) %>%
+    game_score =
+      points +
+      0.4 * field_goals_made -
+      0.7 * field_goals_attempted -
+      0.4 * (free_throws_attempted -
+               free_throws_made) +
+      0.7 * offensive_rebounds +
+      0.3 * defensive_rebounds +
+      steals +
+      0.7 * assists +
+      0.7 * blocks -
+      0.4 * fouls -
+      turnovers
+  )
+
+# Aggregate NBA statistics by player and season
+
+nba_season <- nba_clean %>%
+  group_by(athlete_id, season) %>%
   summarise(
-    total_nba_games = sum(nba_games, na.rm = TRUE),
-    total_nba_min   = sum(nba_min, na.rm = TRUE),
-    nba_pts_pg = sum(nba_pts, na.rm = TRUE) / total_nba_games,
-    nba_stocks_pg = sum(nba_stl + nba_blk, na.rm = TRUE)/ total_nba_games,
-    nba_ast_to_pg = sum(nba_ast, na.rm = TRUE)/pmax(sum(nba_tov, na.rm = TRUE), 1),
-    nba_threes_pct = sum(nba_threes, na.rm = TRUE)/pmax(sum(nba_threes_att, na.rm = TRUE), 1),
-    nba_pm_per_game  = sum(nba_pm, na.rm = TRUE) / total_nba_games,
-    # Hollinger Game Score
-    nba_gmsc_pg = (sum(nba_pts) + 0.7 * sum(nba_reb) + 0.7 * sum(nba_ast) +
-                   sum(nba_stl) + 0.7 * sum(nba_blk) - sum(nba_tov)) / total_nba_games,
+    player_name = first(athlete_display_name),
+    
+    nba_games = n(),
+    nba_min = sum(minutes),
+    nba_pts = sum(points),
+    nba_reb = sum(rebounds),
+    nba_ast = sum(assists),
+    nba_stl = sum(steals),
+    nba_blk = sum(blocks),
+    nba_tov = sum(turnovers),
+    
+    nba_threes = sum(three_point_field_goals_made),
+    
+    nba_threes_att = sum(
+      three_point_field_goals_attempted
+    ),
+    
+    nba_gmsc = sum(game_score),
+    
     .groups = "drop"
   ) %>%
-  filter(total_nba_min >= 250) # Players that participate enough to make an impact on the model
+  rename(nba_athlete_id = athlete_id)
 
+# Identify each player's first three NBA seasons
 
-# Join the college and NBA datasets together
-model_df <- ncaa_final %>% 
-  inner_join(nba_years1_3, by = c("player_name", "season" = "draft_year")) %>% 
-  mutate(team_id = as.integer(as.factor(team_short_display_name)),
-         across(where(is.numeric), ~ round(.x,2))) %>% 
-  filter(!is.na(ft_pct)) %>% 
-  select(-c("athlete_display_name"))
- 
+nba_long <- nba_season %>%
+  group_by(nba_athlete_id) %>%
+  mutate(
+    rookie_season = min(season),
+    entry_year = rookie_season - 1,
+    nba_year_num = season - rookie_season + 1
+  ) %>%
+  ungroup() %>%
+  filter(
+    entry_year >= 2013,
+    entry_year <= 2022,
+    nba_year_num >= 1,
+    nba_year_num <= 3
+  )
 
-```
+# Aggregate performance across first three NBA seasons
+
+nba_years1_3 <- nba_long %>%
+  group_by(nba_athlete_id, entry_year) %>%
+  summarise(
+    player_name = first(player_name),
+    
+    # Cumulative NBA performance
+    total_nba_games = sum(nba_games),
+    total_nba_min = sum(nba_min),
+    total_nba_pts = sum(nba_pts),
+    total_nba_gmsc = sum(nba_gmsc),
+    
+    # Per-game performance
+    nba_pts_pg = total_nba_pts / total_nba_games,
+    nba_min_pg = total_nba_min / total_nba_games,
+    nba_gmsc_pg = total_nba_gmsc / total_nba_games,
+    
+    # Per-36-minute performance
+    nba_pts_36 = 36 * total_nba_pts / total_nba_min,
+    nba_gmsc_36 = 36 * total_nba_gmsc / total_nba_min,
+    
+    # Other potential response variables
+    nba_reb_pg = sum(nba_reb) / total_nba_games,
+    nba_ast_pg = sum(nba_ast) / total_nba_games,
+    
+    nba_stocks_pg = sum(nba_stl + nba_blk) /
+      total_nba_games,
+    
+    nba_ast_to_ratio = sum(nba_ast) /
+      pmax(sum(nba_tov), 1),
+    
+    nba_threes_pct = ifelse(
+      sum(nba_threes_att) > 0,
+      sum(nba_threes) / sum(nba_threes_att),
+      NA_real_
+    ),
+    
+    .groups = "drop"
+  )
+
+# Check for duplicate NCAA player-season observations
+
+ncaa_final %>%
+  count(athlete_id, season) %>%
+  filter(n > 1)
+
+# Check for duplicate player names within entry cohorts
+
+nba_years1_3 %>%
+  count(player_name, entry_year) %>%
+  filter(n > 1)
+
+# Remove the duplicate Tony Mitchell (one played for Alabama, the other for North Texas)
+
+nba_years1_3 <- nba_years1_3 %>%
+  filter(nba_athlete_id != 2489010)
+
+# Remove the duplicate Jalen Johnsons, and Jaylin Williams'
+
+ncaa_final <- ncaa_final %>%
+  filter(
+    !athlete_id %in% c(4066817, 4431776)
+  )
+
+# Join NCAA and NBA datasets
+
+model_df <- ncaa_final %>%
+  inner_join(
+    nba_years1_3,
+    by = c(
+      "player_name",
+      "season" = "entry_year"
+    ),
+    relationship = "one-to-one"
+  ) %>%
+  mutate(
+    entry_year = season,
+    
+    team_id = as.integer(
+      as.factor(team_short_display_name)
+    ),
+    
+    # Potential response transformations
+    log_nba_min = log1p(total_nba_min),
+    log_nba_games = log1p(total_nba_games)
+  ) %>%
+  select(-athlete_display_name)
+
+# Examine the final dataset
+
+head(model_df)
+dim(model_df)
+
+# Verify unique players
+
+n_distinct(model_df$athlete_id)
+
+model_df %>%
+  count(athlete_id) %>%
+  filter(n > 1)
+
+# Missing observations by variable
+
+sort(
+  colSums(is.na(model_df)),
+  decreasing = TRUE
+)
+
+# Sample size by entry year
+
+model_df %>%
+  count(entry_year)
+
+# Players previously excluded
+
+model_df %>%
+  summarise(
+    below_250_min = sum(total_nba_min < 250),
+    proportion_below_250 = mean(total_nba_min < 250)
+  )
+
+# Inspect unmatched NBA players
+
+unmatched_nba <- nba_years1_3 %>%
+  anti_join(
+    ncaa_final,
+    by = c(
+      "player_name",
+      "entry_year" = "season"
+    )
+  )
+
+head(unmatched_nba, 20)
+
+nba_box %>%
+  filter(season_type == 2) %>%
+  count(season)

@@ -1,10 +1,12 @@
 ---
 title: "Math 347 Final Project"
 author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
-format: html
+format: pdf
 ---
 
-{r}
+# Data Loading
+
+```{r}
 # Install packages
 library(tidyverse)
 library(dplyr)
@@ -329,8 +331,11 @@ head(unmatched_nba, 20)
 nba_box %>%
   filter(season_type == 2) %>%
   count(season)
+```
 
-{r}
+**Exploratory Data Analysis**
+
+```{r}
 # Predictor definitions
 
 predictors <- c(
@@ -365,8 +370,9 @@ response_labels <- c(
   total_nba_games = "Total NBA Games",
   nba_pts_pg = "NBA Points per Game"
 )
+```
 
-{r}
+```{r}
 # Descriptive statistics
 
 summary_stats <- model_df %>%
@@ -402,8 +408,9 @@ knitr::kable(
   digits = 2,
   caption = "Descriptive Statistics"
 )
+```
 
-{r}
+```{r}
 # Distribution of response variables
 
 #| fig-width: 9
@@ -439,8 +446,9 @@ model_df %>%
     y = "Frequency"
   ) +
   theme_bw()
+```
 
-{r}
+```{r}
 # Distribution of explanatory variables
 
 #| fig-width: 10
@@ -471,8 +479,9 @@ model_df %>%
     y = "Frequency"
   ) +
   theme_bw()
+```
 
-{r}
+```{r}
 # Correlation among predictors
 
 library(corrplot)
@@ -494,8 +503,9 @@ corrplot(
   number.cex = 0.8,
   diag = FALSE
 )
+```
 
-{r}
+```{r}
 # Correlation between predictors and responses
 
 response_cor <- cor(
@@ -542,8 +552,9 @@ ggplot(
   ) +
   theme_bw() +
   theme(panel.grid = element_blank())
+```
 
-{r}
+```{r}
 # Scatterplots for each primary response variable
 
 plot_relationships <- function(response) {
@@ -590,17 +601,21 @@ plot_relationships <- function(response) {
     ) +
     theme_bw()
 }
+```
 
-{r}
+```{r}
 plot_relationships("log_nba_min")
+```
 
-{r}
+```{r}
 plot_relationships("nba_gmsc_pg")
+```
 
-{r}
+```{r}
 plot_relationships("nba_gmsc_36")
+```
 
-{r}
+```{r}
 # Distribution of players by school
 
 team_counts <- model_df %>%
@@ -627,8 +642,9 @@ team_counts %>%
     y = "Number of Players"
   ) +
   theme_bw()
+```
 
-{r}
+```{r}
 # NBA success by school
 
 top_10 <- team_counts %>%
@@ -659,3 +675,4 @@ model_df %>%
     y = "Log Total NBA Minutes"
   ) +
   theme_bw()
+```

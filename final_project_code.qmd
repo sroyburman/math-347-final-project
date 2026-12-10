@@ -329,3 +329,333 @@ head(unmatched_nba, 20)
 nba_box %>%
   filter(season_type == 2) %>%
   count(season)
+
+{r}
+# Predictor definitions
+
+predictors <- c(
+  "points_per_game",
+  "stocks_per_game",
+  "ast_to_ratio",
+  "ft_pct",
+  "three_pct",
+  "min_per_game"
+)
+
+responses <- c(
+  "log_nba_min",
+  "nba_gmsc_pg",
+  "nba_gmsc_36"
+)
+
+predictor_labels <- c(
+  points_per_game = "Points per Game",
+  stocks_per_game = "Stocks per Game",
+  ast_to_ratio = "Assist-to-Turnover Ratio",
+  ft_pct = "Free Throw %",
+  three_pct = "Three Point %",
+  min_per_game = "Minutes per Game"
+)
+
+response_labels <- c(
+  total_nba_min = "Total NBA Minutes",
+  log_nba_min = "Log Total NBA Minutes",
+  nba_gmsc_pg = "Game Score per Game",
+  nba_gmsc_36 = "Game Score per 36",
+  total_nba_games = "Total NBA Games",
+  nba_pts_pg = "NBA Points per Game"
+)
+
+{r}
+# Descriptive statistics
+
+summary_stats <- model_df %>%
+  select(
+    all_of(predictors),
+    total_nba_min,
+    all_of(responses)
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarise(
+    Mean = mean(Value),
+    SD = sd(Value),
+    Median = median(Value),
+    Min = min(Value),
+    Max = max(Value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Variable = recode(
+      Variable,
+      !!!predictor_labels,
+      !!!response_labels
+    )
+  )
+
+knitr::kable(
+  summary_stats,
+  digits = 2,
+  caption = "Descriptive Statistics"
+)
+
+{r}
+# Distribution of response variables
+
+#| fig-width: 9
+#| fig-height: 6
+
+model_df %>%
+  select(
+    total_nba_min,
+    log_nba_min,
+    nba_gmsc_pg,
+    nba_gmsc_36
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  facet_wrap(
+    ~ response,
+    scales = "free",
+    ncol = 2,
+    labeller = as_labeller(response_labels)
+  ) +
+  labs(
+    title = "Distribution of NBA Performance Metrics",
+    x = NULL,
+    y = "Frequency"
+  ) +
+  theme_bw()
+
+{r}
+# Distribution of explanatory variables
+
+#| fig-width: 10
+#| fig-height: 6
+
+model_df %>%
+  select(all_of(predictors)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(
+    bins = 25,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  facet_wrap(
+    ~ predictor,
+    scales = "free",
+    ncol = 3,
+    labeller = as_labeller(predictor_labels)
+  ) +
+  labs(
+    title = "Distribution of Collegiate Statistics",
+    x = NULL,
+    y = "Frequency"
+  ) +
+  theme_bw()
+
+{r}
+# Correlation among predictors
+
+library(corrplot)
+
+predictor_cor <- model_df %>%
+  select(all_of(predictors)) %>%
+  cor()
+
+colnames(predictor_cor) <- predictor_labels[predictors]
+rownames(predictor_cor) <- predictor_labels[predictors]
+
+corrplot(
+  predictor_cor,
+  method = "color",
+  type = "upper",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.cex = 0.8,
+  number.cex = 0.8,
+  diag = FALSE
+)
+
+{r}
+# Correlation between predictors and responses
+
+response_cor <- cor(
+  model_df[, predictors],
+  model_df[, responses]
+)
+
+rownames(response_cor) <- predictor_labels[predictors]
+colnames(response_cor) <- response_labels[responses]
+
+response_cor_df <- as.data.frame(response_cor) %>%
+  rownames_to_column("predictor") %>%
+  pivot_longer(
+    cols = -predictor,
+    names_to = "response",
+    values_to = "correlation"
+  )
+
+ggplot(
+  response_cor_df,
+  aes(
+    x = response,
+    y = predictor,
+    fill = correlation
+  )
+) +
+  geom_tile(color = "white") +
+  geom_text(
+    aes(label = round(correlation, 2)),
+    size = 4
+  ) +
+  scale_fill_gradient2(
+    low = "firebrick",
+    mid = "white",
+    high = "steelblue",
+    midpoint = 0,
+    limits = c(-1, 1)
+  ) +
+  labs(
+    title = "Collegiate Performance and NBA Success",
+    x = NULL,
+    y = NULL,
+    fill = "Correlation"
+  ) +
+  theme_bw() +
+  theme(panel.grid = element_blank())
+
+{r}
+# Scatterplots for each primary response variable
+
+plot_relationships <- function(response) {
+  
+  model_df %>%
+    select(
+      all_of(predictors),
+      all_of(response)
+    ) %>%
+    pivot_longer(
+      cols = all_of(predictors),
+      names_to = "predictor",
+      values_to = "value"
+    ) %>%
+    ggplot(
+      aes(
+        x = value,
+        y = .data[[response]]
+      )
+    ) +
+    geom_point(
+      alpha = 0.35,
+      color = "steelblue"
+    ) +
+    geom_smooth(
+      method = "lm",
+      formula = y ~ x,
+      se = TRUE,
+      color = "firebrick"
+    ) +
+    facet_wrap(
+      ~ predictor,
+      scales = "free_x",
+      ncol = 3,
+      labeller = as_labeller(predictor_labels)
+    ) +
+    labs(
+      title = paste(
+        "Collegiate Statistics and",
+        response_labels[[response]]
+      ),
+      x = NULL,
+      y = response_labels[[response]]
+    ) +
+    theme_bw()
+}
+
+{r}
+plot_relationships("log_nba_min")
+
+{r}
+plot_relationships("nba_gmsc_pg")
+
+{r}
+plot_relationships("nba_gmsc_36")
+
+{r}
+# Distribution of players by school
+
+team_counts <- model_df %>%
+  count(
+    team_short_display_name,
+    sort = TRUE
+  )
+
+head(team_counts, 15)
+
+team_counts %>%
+  slice_head(n = 15) %>%
+  ggplot(
+    aes(
+      x = reorder(team_short_display_name, n),
+      y = n
+    )
+  ) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Most Represented Collegiate Programs",
+    x = "College",
+    y = "Number of Players"
+  ) +
+  theme_bw()
+
+{r}
+# NBA success by school
+
+top_10 <- team_counts %>%
+  slice_head(n = 10) %>%
+  pull(team_short_display_name)
+
+model_df %>%
+  filter(team_short_display_name %in% top_10) %>%
+  ggplot(
+    aes(
+      x = reorder(
+        team_short_display_name,
+        log_nba_min,
+        FUN = median
+      ),
+      y = log_nba_min
+    )
+  ) +
+  geom_boxplot(fill = "lightblue") +
+  geom_jitter(
+    width = 0.15,
+    alpha = 0.4
+  ) +
+  coord_flip() +
+  labs(
+    title = "Early-Career NBA Success by College",
+    x = "College",
+    y = "Log Total NBA Minutes"
+  ) +
+  theme_bw()

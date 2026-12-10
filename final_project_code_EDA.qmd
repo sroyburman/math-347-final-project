@@ -4,8 +4,8 @@ author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
 format: html
 ---
 
-# Data Loading
-```{r}
+## ------ Data Cleaning -----
+
 # Install packages
 library(tidyverse)
 library(dplyr)
@@ -23,17 +23,14 @@ ncaa_season <- mbb_box %>%
     games = n(), # games
     total_min = sum(minutes, na.rm = TRUE), # mins
     ftm = sum(free_throws_made, na.rm = TRUE),# free throws made
-    fta = sum(free_throws_attempted, na.rm = TRUE),
-    # free throws attempted
+    fta = sum(free_throws_attempted, na.rm = TRUE), # free throws attempted
     stl = sum(steals, na.rm = TRUE), # steals
     blk = sum(blocks, na.rm = TRUE), # blocks
     ast = sum(assists, na.rm = TRUE), # assists
     tov = sum(turnovers, na.rm = TRUE),# turnovers
     pts = sum(points, na.rm = TRUE), # points
-    threes = sum(three_point_field_goals_made, na.rm = TRUE), 
-    # threes made
-    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),
-    # three attempted
+    threes = sum(three_point_field_goals_made, na.rm = TRUE), # threes made
+    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),# three attempted
     .groups = "drop"
   ) %>%
   # The player must be healthy and actually playing 
@@ -45,7 +42,7 @@ ncaa_season <- mbb_box %>%
     points_per_game = pts/games,
     stocks_per_game = (stl+blk)/games, # takeaways per game
     ast_to_ratio = ast/pmax(tov,1), # assists to turnover ratio
-    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), #free throw %
+    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), # free throw %
     three_pct = threes/pmax(threesAtt,1) # Three point %
   )
 # Keep only the player's final college season
@@ -97,12 +94,11 @@ nba_years1_3 <- nba_season %>%
     nba_threes_pct = sum(nba_threes, na.rm = TRUE)/pmax(sum(nba_threes_att, na.rm = TRUE), 1),
     nba_pm_per_game  = sum(nba_pm, na.rm = TRUE) / total_nba_games,
     # Hollinger Game Score
-    nba_gmsc_pg = (sum(nba_pts) + 0.7 * sum(nba_reb) + 0.7 * sum(nba_ast) +
-                   sum(nba_stl) + 0.7 * sum(nba_blk) - sum(nba_tov)) / total_nba_games,
+    nba_gmsc_pg = (sum(nba_pts, na.rm = TRUE) + 0.7 * sum(nba_reb, na.rm = TRUE) + 0.7 * 
+                   sum(nba_ast, na.rm = TRUE) + sum(nba_stl, na.rm = TRUE) + 0.7 * 
+                   sum(nba_blk, na.rm = TRUE) - sum(nba_tov, na.rm = TRUE)) / total_nba_games,
     .groups = "drop"
-  ) %>%
-  filter(total_nba_min >= 250) # Players that participate enough to make an impact on the model
-
+  )
 
 # Join the college and NBA datasets together
 model_df <- ncaa_final %>% 
@@ -110,42 +106,34 @@ model_df <- ncaa_final %>%
   mutate(team_id = as.integer(as.factor(team_short_display_name)),
          across(where(is.numeric), ~ round(.x,2))) %>% 
   filter(!is.na(ft_pct)) %>% 
+  rename(draft_year = season) %>% 
+  distinct(player_name, .keep_all = TRUE) %>% 
   select(-c("athlete_display_name"))
- 
 
-```
+## ------- EDA -----
 
-# Exploratory Data Analysis
-```{r}
+# View the top observations df
 head(model_df)
-```
 
-## Which College's send the most players to the NBA
-```{r}
-#Top 5 Schools producing NBA players
-library(dplyr)
+## Which Colleges send the most players to the NBA?
+# Top 5 Schools producing NBA players
 library(ggplot2)
-
 model_df |> count(team_short_display_name,sort = TRUE) |> head(5)
 
-#What Proportion of All NBA players are from these schools in the data
+# What Proportion of All NBA players are from these schools in the data
 df = model_df |> count(team_short_display_name,sort = TRUE) |> head(5) 
-
 print(sum(df$n)/nrow(model_df))
 
 #Examining statistics distributions for players from these schools
-top_5 = c('Kentucky','Duke','Arizona','Michigan','Kansas')
+top_5 = df$team_short_display_name
 
 top_5_df = model_df[model_df$team_short_display_name %in% top_5,]
 
 #NBA Minutes Played
 ggplot(data = top_5_df,
-       
        aes(x = team_short_display_name,
-           y = top_5_df$total_nba_min,
-           
+           y = total_nba_min,
            fill = team_short_display_name)) +
-
   labs(title = 'Total NBA minutes',
        x = 'College', 
        y = 'Total Minutes'
@@ -155,52 +143,41 @@ ggplot(data = top_5_df,
 
 #NBA Games Played
 ggplot(data = top_5_df,
-       
        aes(x = team_short_display_name,
-           y = top_5_df$total_nba_games,
-           
+           y = total_nba_games,
            fill = team_short_display_name)) +
-
-labs(title = 'Total NBA games',x = 'College',y = 'Total games',fill = 'College Team') + geom_col() + 
+  labs(title = 'Total NBA games',x = 'College',y = 'Total games',fill = 'College Team')+
+  geom_col() + 
   theme_bw()
-
 
 #NBA total points
 top_5_df |> group_by(team_short_display_name) |>
-  
-summarise(total_school_points = sum(pts)) |> 
-  
+  summarise(total_school_nba_points = sum(nba_pts_pg * total_nba_games, na.rm = TRUE)) |> 
   ggplot(aes(x = team_short_display_name,
-             
-             y = total_school_points,
-             
-            fill = team_short_display_name)) + 
-  
+             y = total_school_nba_points,
+             fill = team_short_display_name)) + 
   geom_col() +
-
   labs(title = 'Total NBA points',
-          x = 'College Team',
-          y = 'Total points',
-          fill = 'College Team') + 
+       x = 'College Team',
+       y = 'Total points',
+       fill = 'College Team') + 
   theme_bw()
-```
 
 ## Analysis of player's college statistics impact on NBA career
-```{r}
 #How does a players college stats influence their nba games played and minutes played
 
 #College PPG vs Total NBA games
 model_df |> ggplot(aes(x = points_per_game,
                        y = total_nba_games)) +
-                      geom_point(col = 'purple') +
-                      labs(title = 'College PPG vs NBA Games',x = 'College PPG',y = 'NBA Games') + 
+  geom_point(col = 'purple') +
+  labs(title = 'College PPG vs NBA Games',x = 'College PPG',y = 'NBA Games') + 
   theme_bw()
 
 #College PPG vs NBA PPG
 model_df |> ggplot(aes(x = points_per_game,
                        y = nba_pts_pg)) +
-                      geom_point(col = 'skyblue') +
-                      labs(title = 'College PPG vs NBA PPG',x = 'College PPG',y = 'NBA PPG') + 
+  geom_point(col = 'skyblue') +
+  labs(title = 'College PPG vs NBA PPG',x = 'College PPG',y = 'NBA PPG') + 
   theme_bw()
 
 #With the rise in 3 point shooting another thing to investigate is does a players college 3 pt. % impact how many minutes and games they play in the NBA
@@ -208,16 +185,13 @@ model_df |> ggplot(aes(x = points_per_game,
 #College PPG vs Total NBA games
 model_df |> ggplot(aes(x = three_pct,
                        y = total_nba_games)) +
-                      geom_point(col = 'orange') +
-                      labs(title = 'College 3% vs NBA Games',x = 'College 3%',y = 'NBA Games') + 
+  geom_point(col = 'orange') +
+  labs(title = 'College 3% vs NBA Games',x = 'College 3%',y = 'NBA Games') + 
   theme_bw()
 
 #College 3% vs NBA Minutes
 model_df |> ggplot(aes(x = three_pct,
                        y = total_nba_min)) +
-                      geom_point(col = 'red') +
-                      labs(title = 'College 3% vs NBA Minutes',x = 'College 3%',y = 'NBA Minutes') + 
+  geom_point(col = 'red') +
+  labs(title = 'College 3% vs NBA Minutes',x = 'College 3%',y = 'NBA Minutes') + 
   theme_bw()
-
-```
-

@@ -823,3 +823,86 @@ model_df %>%
   theme_bw() +
   theme(legend.position = "none")
 ```
+
+##---- Models -----
+## ----- Setting Up Models -----
+
+library(rjags)
+library(coda)
+
+library(rjags)
+library(coda)
+
+# Clean integer indexing for college teams and binary indicators for position
+model_df <- model_df %>%
+  filter(!is.na(position_group)) %>%
+  mutate(
+    team_id    = as.integer(as.factor(team_short_display_name)),
+    is_forward = as.integer(position_group == "Forward"),
+    is_center  = as.integer(position_group == "Center")
+  )
+
+# Standardize predictors
+X_scaled <- model_df %>%
+  select(points_per_game, stocks_per_game, ast_to_ratio, ft_pct, three_pct, min_per_game) %>%
+  scale() %>%
+  as.data.frame()
+
+# Bundle data list for JAGS
+jags_data <- list(
+  N          = nrow(model_df),
+  J          = max(model_df$team_id),
+  team       = model_df$team_id,
+  y          = model_df$nba_gmsc_pg,
+  pts        = X_scaled$points_per_game,
+  stocks     = X_scaled$stocks_per_game,
+  ast_to     = X_scaled$ast_to_ratio,
+  ft         = X_scaled$ft_pct,
+  three      = X_scaled$three_pct,
+  min_pg     = X_scaled$min_per_game,
+  is_forward = model_df$is_forward,
+  is_center  = model_df$is_center
+)
+# MODEL 1
+model1_string <- "
+model {
+  # Likelihood
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha +
+             beta_pts * pts[i] +
+             beta_stocks * stocks[i] +
+             beta_ast_to * ast_to[i] +
+             beta_ft * ft[i] +
+             beta_three * three[i] +
+             beta_min * min_pg[i] +
+             beta_fwd * is_forward[i] +
+             beta_ctr * is_center[i]
+  }
+  # Weakly informative priors
+  alpha       ~ dnorm(5, 0.01)
+  beta_pts    ~ dnorm(0, 0.1)
+  beta_stocks ~ dnorm(0, 0.1)
+  beta_ast_to ~ dnorm(0, 0.1)
+  beta_ft     ~ dnorm(0, 0.1)
+  beta_three  ~ dnorm(0, 0.1)
+  beta_min    ~ dnorm(0, 0.1)
+  beta_fwd    ~ dnorm(0, 0.1)
+  beta_ctr    ~ dnorm(0, 0.1)
+
+  # Residual precision
+  sigma ~ dunif(0, 20)
+  tau   <- pow(sigma, -2)
+}
+"
+  
+set.seed(347)
+jags_m1 <- jags.model(textConnection(model1_string), 
+                      data = jags_data, n.chains = 3, n.adapt = 1000)
+update(jags_m1, 2000)
+  
+params_m1 <- c("alpha", "beta_pts", "beta_stocks", "beta_ast_to",
+                "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")
+  
+samples_m1 <- coda.samples(jags_m1, variable.names = params_m1, n.iter = 5000)
+summary(samples_m1)

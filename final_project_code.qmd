@@ -19,6 +19,35 @@ mbb_box <- load_mbb_player_box(seasons = 2013:2022)
 # Load NBA player box scores
 nba_box <- load_nba_player_box(seasons = 2008:2025)
 
+# Consolidate collegiate position categories
+
+mbb_box <- mbb_box %>%
+  mutate(
+    position_group = case_when(
+      athlete_position_abbreviation %in%
+        c("G", "PG", "SG", "G-F") ~ "Guard",
+
+      athlete_position_abbreviation %in%
+        c("F", "SF", "PF", "F-C") ~ "Forward",
+
+      athlete_position_abbreviation == "C" ~ "Center",
+
+      TRUE ~ NA_character_
+    )
+  )
+
+# Function to identify the most frequently recorded position
+
+get_position <- function(x) {
+  x <- x[!is.na(x)]
+
+  if (length(x) == 0) {
+    return(NA_character_)
+  }
+
+  names(which.max(table(x)))
+}
+
 # Aggregate NCAA statistics by player and season
 ncaa_season <- mbb_box %>%
   filter(!is.na(minutes), minutes > 0) %>%
@@ -29,9 +58,11 @@ ncaa_season <- mbb_box %>%
     season
   ) %>%
   summarise(
+    position_group = get_position(position_group),
+
     games = n(),
     total_min = sum(minutes),
-    
+
     # Scoring
     pts = sum(points),
     fgm = sum(field_goals_made),
@@ -113,6 +144,12 @@ ncaa_final <- ncaa_final %>%
     # Retain original assist-to-turnover metric
     ast_to_ratio = ast / pmax(tov, 1)
   )
+
+grep(
+  "field_goal|free_throw|rebound|foul|athlete_id",
+  names(nba_box),
+  value = TRUE
+)
 
 # Filter to regular-season NBA appearances
 
@@ -275,6 +312,30 @@ model_df <- ncaa_final %>%
     log_nba_games = log1p(total_nba_games)
   ) %>%
   select(-athlete_display_name)
+
+# Manually resolve missing position for TyTy Washington Jr.
+
+model_df <- model_df %>%
+  mutate(
+    position_group = if_else(
+      player_name == "TyTy Washington Jr." &
+        is.na(position_group),
+      "Guard",
+      as.character(position_group)
+    ),
+    position_group = factor(
+      position_group,
+      levels = c("Guard", "Forward", "Center")
+    )
+  )
+
+model_df <- model_df %>%
+  mutate(
+    position_group = factor(
+      position_group,
+      levels = c("Guard", "Forward", "Center")
+    )
+  )
 
 # Examine the final dataset
 
@@ -669,4 +730,96 @@ model_df %>%
     y = "Log Total NBA Minutes"
   ) +
   theme_bw()
+```
+```{r}
+# Summary stats by position
+
+model_df %>%
+  group_by(position_group) %>%
+  summarise(
+    n = n(),
+    Mean_PPG = mean(points_per_game),
+    Mean_Stocks = mean(stocks_per_game),
+    Mean_AST_TO = mean(ast_to_ratio),
+    Mean_FT = mean(ft_pct),
+    Mean_Three = mean(three_pct),
+    Mean_MPG = mean(min_per_game),
+    .groups = "drop"
+  ) %>%
+  knitr::kable(
+    digits = 2,
+    caption = "Collegiate Performance by Position"
+  )
+```
+
+```{r}
+# College predictors by position
+
+#| fig-width: 10
+#| fig-height: 6
+
+model_df %>%
+  select(position_group, all_of(predictors)) %>%
+  pivot_longer(
+    cols = all_of(predictors),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(
+    aes(
+      x = position_group,
+      y = value,
+      fill = position_group
+    )
+  ) +
+  geom_boxplot() +
+  facet_wrap(
+    ~ predictor,
+    scales = "free_y",
+    ncol = 3,
+    labeller = as_labeller(predictor_labels)
+  ) +
+  labs(
+    title = "Collegiate Performance by Position",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+```{r}
+# NBA response variables by position
+
+#| fig-width: 10
+#| fig-height: 4
+
+model_df %>%
+  select(position_group, all_of(responses)) %>%
+  pivot_longer(
+    cols = all_of(responses),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(
+    aes(
+      x = position_group,
+      y = value,
+      fill = position_group
+    )
+  ) +
+  geom_boxplot() +
+  facet_wrap(
+    ~ response,
+    scales = "free_y",
+    ncol = 3,
+    labeller = as_labeller(response_labels)
+  ) +
+  labs(
+    title = "Early-Career NBA Performance by Position",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
 ```

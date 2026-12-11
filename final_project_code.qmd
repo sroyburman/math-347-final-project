@@ -114,12 +114,6 @@ ncaa_final <- ncaa_final %>%
     ast_to_ratio = ast / pmax(tov, 1)
   )
 
-grep(
-  "field_goal|free_throw|rebound|foul|athlete_id",
-  names(nba_box),
-  value = TRUE
-)
-
 # Filter to regular-season NBA appearances
 
 nba_clean <- nba_box %>%

@@ -974,3 +974,38 @@ dic_m2 <- dic.samples(jags_m2, n.iter = 5000, type = "pD")
 
 print(dic_m1)
 print(dic_m2)
+
+# --- Prediction ---
+# Convert MCMC chains into one plain matrix (rows = posterior draws, cols = parameters)
+post <- as.matrix(samples_m2)
+
+# Pick a player already in model_df (e.g., row 1 or search by name)
+i <- which(model_df$player_name == "Seth Curry")
+
+# Compute predicted mean (mu) across all 15,000 MCMC draws
+team_col <- paste0("alpha_team[", jags_data$team[i], "]")
+
+mu_pred <- post[, team_col] +
+  post[, "beta_pts"]    * jags_data$pts[i] +
+  post[, "beta_stocks"] * jags_data$stocks[i] +
+  post[, "beta_ast_to"] * jags_data$ast_to[i] +
+  post[, "beta_ft"]     * jags_data$ft[i] +
+  post[, "beta_three"]  * jags_data$three[i] +
+  post[, "beta_min"]    * jags_data$min_pg[i] +
+  post[, "beta_fwd"]    * jags_data$is_forward[i] +
+  post[, "beta_ctr"]    * jags_data$is_center[i]
+
+# Add player-level random noise (sigma) to get the full posterior predictive distribution
+y_pred <- rnorm(length(mu_pred), mean = mu_pred, sd = post[, "sigma"])
+
+# Compare predicted vs. actual NBA Game Score per game
+cat("Player:", model_df$player_name[i], "\n")
+cat("Actual NBA Game Score/G:", round(model_df$nba_gmsc_pg[i], 2), "\n")
+cat("Predicted Mean:", round(mean(y_pred), 2), "\n")
+cat("95% Prediction Interval:", round(quantile(y_pred, c(0.025, 0.975)), 2), "\n")
+
+# Quick histogram of the player's predicted NBA Game Score
+hist(y_pred, breaks = 40, col = "lightblue", border = "white",
+     main = paste("Posterior Prediction:", model_df$player_name[i]),
+     xlab = "Predicted NBA Game Score per Game")
+abline(v = model_df$nba_gmsc_pg[i], col = "red", lwd = 2)

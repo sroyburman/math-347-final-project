@@ -906,3 +906,71 @@ params_m1 <- c("alpha", "beta_pts", "beta_stocks", "beta_ast_to",
   
 samples_m1 <- coda.samples(jags_m1, variable.names = params_m1, n.iter = 5000)
 summary(samples_m1)
+
+
+# ---- Model 2 -----
+model2_string <- "
+model {
+  # Likelihood
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha_team[team[i]] +
+             beta_pts * pts[i] +
+             beta_stocks * stocks[i] +
+             beta_ast_to * ast_to[i] +
+             beta_ft * ft[i] +
+             beta_three * three[i] +
+             beta_min * min_pg[i] +
+             beta_fwd * is_forward[i] +
+             beta_ctr * is_center[i]
+  }
+
+  # Hierarchical team intercepts (partial pooling)
+  for (j in 1:J) {
+    alpha_team[j] ~ dnorm(mu_alpha, tau_team)
+  }
+
+  # Hyperpriors
+  mu_alpha   ~ dnorm(5, 0.01)
+  sigma_team ~ dunif(0, 10)
+  tau_team   <- pow(sigma_team, -2)
+
+  # Fixed effect priors
+  beta_pts    ~ dnorm(0, 0.1)
+  beta_stocks ~ dnorm(0, 0.1)
+  beta_ast_to ~ dnorm(0, 0.1)
+  beta_ft     ~ dnorm(0, 0.1)
+  beta_three  ~ dnorm(0, 0.1)
+  beta_min    ~ dnorm(0, 0.1)
+  beta_fwd    ~ dnorm(0, 0.1)
+  beta_ctr    ~ dnorm(0, 0.1)
+
+  # Residual precision
+  sigma ~ dunif(0, 20)
+  tau   <- pow(sigma, -2)
+}
+"
+  
+set.seed(42)
+jags_m2 <- jags.model(textConnection(model2_string), data = jags_data, n.chains = 3, n.adapt = 1000)
+update(jags_m2, 2000)
+params_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
+                "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma",
+               "alpha_team")
+  
+samples_m2 <- coda.samples(jags_m2, variable.names = params_m2, n.iter = 5000)
+
+# ----- DIC ----
+fixed_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
+              "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")
+effectiveSize(samples_m2[, fixed_m2])
+
+# 3. Trace & density plots for visual MCMC check
+plot(samples_m2[, c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_fwd", "beta_ctr")])
+
+# 4. Deviance Information Criterion (DIC) — lower indicates better predictive fit
+dic_m1 <- dic.samples(jags_m1, n.iter = 5000, type = "pD")
+dic_m2 <- dic.samples(jags_m2, n.iter = 5000, type = "pD")
+
+print(dic_m1)
+print(dic_m2)

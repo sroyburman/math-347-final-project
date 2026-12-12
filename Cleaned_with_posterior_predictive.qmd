@@ -1,5 +1,6 @@
 ---
-title: "final_project"
+title: "Final Project"
+Authors: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, Zach Berner"
 format: pdf
 ---
 
@@ -352,8 +353,6 @@ model_df %>%
 
 # Distribution of explanatory variables
 
-#| fig-width: 10
-#| fig-height: 6
 model_df %>%
   select(all_of(predictors)) %>%
   pivot_longer(
@@ -737,4 +736,65 @@ hist(y_pred, breaks = 40, col = "lightblue2",
      main = paste("Posterior Prediction:", model_df$player_name[i]),
      xlab = "Predicted NBA Game Score per Game")
 abline(v = model_df$nba_gmsc_pg[i], col = "red", lwd = 2)
+```
+
+```{r}
+# --- Posterior Predictive Check---
+set.seed(347)
+n_draws <- 1000
+draw_idx <- sample(1:nrow(post), n_draws)
+
+y_rep <- matrix(NA, nrow = n_draws, ncol = jags_data$N)
+for (s in 1:n_draws) {
+  d <- draw_idx[s]
+  team_cols <- paste0("alpha_team[", jags_data$team, "]")
+  mu_s <- post[d, team_cols] +
+    post[d, "beta_pts"]    * jags_data$pts +
+    post[d, "beta_stocks"] * jags_data$stocks +
+    post[d, "beta_ast_to"] * jags_data$ast_to +
+    post[d, "beta_ft"]     * jags_data$ft +
+    post[d, "beta_three"]  * jags_data$three +
+    post[d, "beta_min"]    * jags_data$min_pg +
+    post[d, "beta_fwd"]    * jags_data$is_forward +
+    post[d, "beta_ctr"]    * jags_data$is_center
+  y_rep[s, ] <- rnorm(jags_data$N, mean = mu_s, sd = post[d, "sigma"])
+}
+
+# Plot observed density vs. 50 posterior predictive draws
+plot(density(jags_data$y), lwd = 3, col = "black", ylim = c(0, 0.2),
+     main = "Observed vs. Replicated NBA Game Score",
+     xlab = "NBA Game Score per Game")
+for (s in 1:100) {
+  lines(density(y_rep[s, ]), col = rgb(.2,.4,.5,.25))
+}
+legend("topright", legend = c("Observed", "100 replicated draws"),
+       col = c("black", "steelblue"), lwd = c(3, 1))
+
+# Bayesian p-values
+cat("Bayesian p-value (Mean):", mean(rowMeans(y_rep) >= mean(jags_data$y)), "\n")
+cat("Bayesian p-value (SD):  ", mean(apply(y_rep, 1, sd) >= sd(jags_data$y)))
+```
+
+```{r}
+# --- Sensitivity Analysis ------
+model2_sens <- gsub("dnorm(0, 0.1)", "dnorm(0, 1.0)", model2_string, fixed = TRUE)
+model2_sens <- gsub("dunif(0, 10)", "dunif(0, 20)", model2_sens, fixed = TRUE)
+
+set.seed(42)
+jags_m2_sens <- jags.model(textConnection(model2_sens), data = jags_data,
+                           n.chains = 3, n.adapt = 1000)
+update(jags_m2_sens, 2000)
+
+sens_params <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
+                 "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")
+samples_m2_sens <- coda.samples(jags_m2_sens, variable.names = sens_params, n.iter = 5000)
+
+# Compare posterior means side by side
+sens_table <- data.frame(
+  Parameter = sens_params,
+  Default_Prior_Mean = round(summary(samples_m2[, sens_params])$statistics[, "Mean"], 3),
+  Tighter_Prior_Mean = round(summary(samples_m2_sens[, sens_params])$statistics[, "Mean"], 3)
+)
+
+knitr::kable(sens_table, row.names = FALSE, caption = "Prior Sensitivity Analysis: Default vs. Tighter Priors")
 ```

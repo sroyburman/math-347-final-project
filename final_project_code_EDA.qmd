@@ -1,197 +1,740 @@
 ---
-title: "Math 347 Final Project"
-author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, & Zach Berner"
-format: html
+title: "final_project"
+format: pdf
 ---
 
-## ------ Data Cleaning -----
-
+```{r}
+# ----- College Data Cleaning ----
 # Install packages
 library(tidyverse)
 library(dplyr)
 library(hoopR)
 
 
-# Grab the college player stats
+# Load NCAA player box scores
 mbb_box <- load_mbb_player_box(seasons = 2013:2022)
 
-# Clean up the data and select which stats we want to apply to the model
-ncaa_season <- mbb_box %>% 
-  filter(!is.na(minutes), minutes > 0) %>% # Players participated
-  group_by(athlete_id, athlete_display_name, team_short_display_name, season) %>% 
-  summarise(
-    games = n(), # games
-    total_min = sum(minutes, na.rm = TRUE), # mins
-    ftm = sum(free_throws_made, na.rm = TRUE),# free throws made
-    fta = sum(free_throws_attempted, na.rm = TRUE), # free throws attempted
-    stl = sum(steals, na.rm = TRUE), # steals
-    blk = sum(blocks, na.rm = TRUE), # blocks
-    ast = sum(assists, na.rm = TRUE), # assists
-    tov = sum(turnovers, na.rm = TRUE),# turnovers
-    pts = sum(points, na.rm = TRUE), # points
-    threes = sum(three_point_field_goals_made, na.rm = TRUE), # threes made
-    threesAtt = sum(three_point_field_goals_attempted, na.rm = TRUE),# three attempted
-    .groups = "drop"
-  ) %>%
-  # The player must be healthy and actually playing 
-  filter(games >= 10, total_min >= 200) %>%  
-  # Mutate rows to get per game stats, names, and ratios
+# Load NBA player box scores
+nba_box <- load_nba_player_box(seasons = 2008:2025)
+
+# Consolidate collegiate position categories
+
+mbb_box <- mbb_box %>%
+  mutate(position_group = case_when(athlete_position_abbreviation %in%
+                                    c("G", "PG", "SG", "G-F") ~ "Guard",
+                                    athlete_position_abbreviation %in%
+                                    c("F", "SF", "PF", "F-C") ~ "Forward",
+                                    athlete_position_abbreviation == "C" ~ "Center",
+                                    TRUE ~ NA_character_))
+
+# Function to identify the most frequently recorded position
+get_position <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0) {
+    return(NA_character_)
+  }
+  names(which.max(table(x)))
+  }
+
+# Aggregate NCAA statistics by player and season
+ncaa_season <- mbb_box %>%
+  filter(!is.na(minutes), minutes > 0) %>%
+  group_by(athlete_id, athlete_display_name, team_short_display_name,season) %>%
+  summarise(position_group = get_position(position_group),
+            games = n(),
+            total_min = sum(minutes),
+            # Scoring
+            pts = sum(points),
+            fgm = sum(field_goals_made),
+            fga = sum(field_goals_attempted),
+            # Free throws
+            ftm = sum(free_throws_made),
+            fta = sum(free_throws_attempted),
+            # Three-point shooting
+            threes = sum(three_point_field_goals_made),
+            threesAtt = sum(three_point_field_goals_attempted),
+            # Other box-score statistics
+            reb = sum(rebounds),
+            ast = sum(assists),
+            tov = sum(turnovers),
+            stl = sum(steals),
+            blk = sum(blocks),
+            .groups = "drop"
+            )
+
+# Identify each player's final collegiate season
+
+ncaa_final <- ncaa_season %>%
+  group_by(athlete_id) %>%
+  filter(season == max(season)) %>%
+  ungroup() %>%
+  filter(games >= 10,total_min >= 200)
+
+# Construct collegiate performance metrics
+ncaa_final <- ncaa_final %>%
   mutate(
     player_name = athlete_display_name,
-    min_per_game = total_min/games,
-    points_per_game = pts/games,
-    stocks_per_game = (stl+blk)/games, # takeaways per game
-    ast_to_ratio = ast/pmax(tov,1), # assists to turnover ratio
-    ft_pct = ifelse(fta >= 20, ftm/fta, NA_real_), # free throw %
-    three_pct = threes/pmax(threesAtt,1) # Three point %
-  )
-# Keep only the player's final college season
-ncaa_final <- ncaa_season %>% 
-  group_by(player_name) %>% 
-  filter(season == max(season)) %>% 
-  ungroup()
+    # Per-game statistics
+    min_per_game = total_min / games,
+    points_per_game = pts / games,
+    stocks_per_game = (stl + blk) / games,
+    # Per-40-minute statistics
+    points_per_40 = 40 * pts / total_min,
+    rebounds_per_40 = 40 * reb / total_min,
+    assists_per_40 = 40 * ast / total_min,
+    turnovers_per_40 = 40 * tov / total_min,
+    steals_per_40 = 40 * stl / total_min,
+    blocks_per_40 = 40 * blk / total_min,
+    three_att_per_40 = 40 * threesAtt / total_min,
+    # Raw shooting percentages
+    ft_pct_raw = ifelse(fta > 0, ftm / fta, NA_real_),
+    three_pct_raw = ifelse(threesAtt > 0,threes / threesAtt, NA_real_),
+    # Bayesian shrinkage of shooting percentages
+    ft_pct = (ftm + 14) / (fta + 20),
+    three_pct = (threes + 7) / (threesAtt + 20),
+    # True shooting percentage
+    ts_pct = ifelse(fga + 0.44 * fta > 0, pts / (2 * (fga + 0.44 * fta)), NA_real_),
+    # Retain original assist-to-turnover metric
+    ast_to_ratio = ast / pmax(tov, 1))
 
-# Grab the NBA draft history
-nba_box <- load_nba_player_box(seasons = 2014:2025)
-# Get each player's season stats
-nba_season <- nba_box %>%
-  filter(!is.na(minutes), minutes > 0, season_type == 2) %>% # Regular season participant
-  group_by(athlete_display_name, season) %>%
-  summarise(
-    nba_games = n(),
-    nba_min   = sum(minutes, na.rm = TRUE),
-    nba_pts   = sum(points, na.rm = TRUE),
-    nba_reb   = sum(rebounds, na.rm = TRUE),
-    nba_ast   = sum(assists, na.rm = TRUE),
-    nba_stl   = sum(steals, na.rm = TRUE),
-    nba_blk   = sum(blocks, na.rm = TRUE),
-    nba_tov   = sum(turnovers, na.rm = TRUE),
-    nba_threes = sum(three_point_field_goals_made, na.rm = TRUE),
-    nba_threes_att = sum(three_point_field_goals_attempted, na.rm = TRUE),
-    nba_pm    = sum(as.numeric(plus_minus), na.rm = TRUE),
-    .groups   = "drop"
-  ) %>%
-  mutate(player_name = athlete_display_name)
+```
 
-# Find each player's first NBA season and filter to years 1-3
-nba_years1_3 <- nba_season %>%
-  group_by(player_name) %>%
+```{r}
+# ---- NBA Data Cleaning ----
+# Filter to regular-season NBA appearances
+nba_clean <- nba_box %>%
+  filter(!is.na(minutes), minutes > 0, season_type == 2)
+
+# Calculate Hollinger Game Score
+nba_clean <- nba_clean %>%
   mutate(
-    rookie_season = min(season),
-    draft_year    = rookie_season - 1,
-    nba_year_num  = season - draft_year
-  ) %>%
-  ungroup() %>%
-  filter(draft_year >= 2013, draft_year <= 2022) %>% 
-  filter(nba_year_num >= 1, nba_year_num <= 3) %>%
-  group_by(player_name, draft_year) %>%
-  summarise(
-    total_nba_games = sum(nba_games, na.rm = TRUE),
-    total_nba_min   = sum(nba_min, na.rm = TRUE),
-    nba_pts_pg = sum(nba_pts, na.rm = TRUE) / total_nba_games,
-    nba_stocks_pg = sum(nba_stl + nba_blk, na.rm = TRUE)/ total_nba_games,
-    nba_ast_to_pg = sum(nba_ast, na.rm = TRUE)/pmax(sum(nba_tov, na.rm = TRUE), 1),
-    nba_threes_pct = sum(nba_threes, na.rm = TRUE)/pmax(sum(nba_threes_att, na.rm = TRUE), 1),
-    nba_pm_per_game  = sum(nba_pm, na.rm = TRUE) / total_nba_games,
-    # Hollinger Game Score
-    nba_gmsc_pg = (sum(nba_pts, na.rm = TRUE) + 0.7 * sum(nba_reb, na.rm = TRUE) + 0.7 * 
-                   sum(nba_ast, na.rm = TRUE) + sum(nba_stl, na.rm = TRUE) + 0.7 * 
-                   sum(nba_blk, na.rm = TRUE) - sum(nba_tov, na.rm = TRUE)) / total_nba_games,
-    .groups = "drop"
+    game_score =
+      points +
+      0.4 * field_goals_made -
+      0.7 * field_goals_attempted -
+      0.4 * (free_throws_attempted -
+               free_throws_made) +
+      0.7 * offensive_rebounds +
+      0.3 * defensive_rebounds +
+      steals +
+      0.7 * assists +
+      0.7 * blocks -
+      0.4 * fouls -
+      turnovers
   )
 
-# Join the college and NBA datasets together
-model_df <- ncaa_final %>% 
-  inner_join(nba_years1_3, by = c("player_name", "season" = "draft_year")) %>% 
-  mutate(team_id = as.integer(as.factor(team_short_display_name)),
-         across(where(is.numeric), ~ round(.x,2))) %>% 
-  filter(!is.na(ft_pct)) %>% 
-  rename(draft_year = season) %>% 
-  distinct(player_name, .keep_all = TRUE) %>% 
-  select(-c("athlete_display_name"))
+# Aggregate NBA statistics by player and season
+nba_season <- nba_clean %>%
+  group_by(athlete_id, season) %>%
+  summarise(
+    player_name = first(athlete_display_name),
+    nba_games = n(),
+    nba_min = sum(minutes),
+    nba_pts = sum(points),
+    nba_reb = sum(rebounds),
+    nba_ast = sum(assists),
+    nba_stl = sum(steals),
+    nba_blk = sum(blocks),
+    nba_tov = sum(turnovers),
+    nba_threes = sum(three_point_field_goals_made),
+    nba_threes_att = sum(three_point_field_goals_attempted),
+    nba_gmsc = sum(game_score),
+    .groups = "drop") %>%
+  rename(nba_athlete_id = athlete_id)
 
-## ------- EDA -----
+# Identify each player's first three NBA seasons
+nba_long <- nba_season %>%
+  group_by(nba_athlete_id) %>%
+  mutate(rookie_season = min(season), entry_year = rookie_season - 1,
+         nba_year_num = season - rookie_season + 1) %>%
+  ungroup() %>%
+  # Player drafted between 2013 - 2022 to match with project goal
+  filter(
+    entry_year >= 2013,
+    entry_year <= 2022,
+    nba_year_num >= 1,
+    nba_year_num <= 3
+  )
 
-# View the top observations df
+# Aggregate performance across first three NBA seasons
+nba_years1_3 <- nba_long %>%
+  group_by(nba_athlete_id, entry_year) %>%
+  summarise(
+    player_name = first(player_name),
+    # Cumulative NBA performance
+    total_nba_games = sum(nba_games),
+    total_nba_min = sum(nba_min),
+    total_nba_pts = sum(nba_pts),
+    total_nba_gmsc = sum(nba_gmsc),
+    # Per-game performance
+    nba_pts_pg = total_nba_pts / total_nba_games,
+    nba_min_pg = total_nba_min / total_nba_games,
+    nba_gmsc_pg = total_nba_gmsc / total_nba_games,
+    # Per-36-minute performance
+    nba_pts_36 = 36 * total_nba_pts / total_nba_min,
+    nba_gmsc_36 = 36 * total_nba_gmsc / total_nba_min,
+    # Other potential response variables
+    nba_reb_pg = sum(nba_reb) / total_nba_games,
+    nba_ast_pg = sum(nba_ast) / total_nba_games,
+    nba_stocks_pg = sum(nba_stl + nba_blk) / total_nba_games,
+    nba_ast_to_ratio = sum(nba_ast) / pmax(sum(nba_tov), 1),
+    nba_threes_pct = ifelse(sum(nba_threes_att) > 0, sum(nba_threes) / sum(nba_threes_att),
+                            NA_real_), .groups = "drop")
+
+```
+
+```{r}
+# ----- Duplicate Checking ----
+# Check for duplicate NCAA player-season observations
+ncaa_final %>%
+  count(athlete_id, season) %>%
+  filter(n > 1)
+
+# Check for duplicate player names within entry cohorts
+nba_years1_3 %>%
+  count(player_name, entry_year) %>%
+  filter(n > 1)
+
+# Remove the duplicate Tony Mitchell (one played for Alabama, the other for North Texas)
+nba_years1_3 <- nba_years1_3 %>%
+  filter(nba_athlete_id != 2489010)
+
+# Remove the duplicate Jalen Johnsons, and Jaylin Williams'
+ncaa_final <- ncaa_final %>%
+  filter(
+    !athlete_id %in% c(4066817, 4431776)
+  )
+
+
+```
+
+```{r}
+# ---- Joining Data -----
+
+# Join NCAA and NBA datasets
+model_df <- ncaa_final %>%
+  inner_join(nba_years1_3, by = c("player_name", "season" = "entry_year"), relationship = "one-to-one") %>%
+  mutate(entry_year = season, team_id = as.integer(as.factor(team_short_display_name)),
+         # Potential response to log values 
+         log_nba_min = log1p(total_nba_min),
+         log_nba_games = log1p(total_nba_games)) %>%
+  select(-athlete_display_name)
+
+# Manually resolve missing position for TyTy Washington Jr.
+model_df <- model_df %>%
+  mutate(position_group = if_else(player_name == "TyTy Washington Jr." & is.na(position_group),
+                                  "Guard",
+                                  as.character(position_group)),
+         position_group = factor(position_group,levels = c("Guard", "Forward", "Center")))
+
+# Examine the final dataset
 head(model_df)
+dim(model_df)
 
-## Which Colleges send the most players to the NBA?
-# Top 5 Schools producing NBA players
-library(ggplot2)
-model_df |> count(team_short_display_name,sort = TRUE) |> head(5)
 
-# What Proportion of All NBA players are from these schools in the data
-df = model_df |> count(team_short_display_name,sort = TRUE) |> head(5) 
-print(sum(df$n)/nrow(model_df))
+# Verify unique players
+n_distinct(model_df$athlete_id)
+model_df %>%
+  count(athlete_id) %>%
+  filter(n > 1)
 
-#Examining statistics distributions for players from these schools
-top_5 = df$team_short_display_name
+# Missing observations by variable
+sort(colSums(is.na(model_df)), decreasing = TRUE)
 
-top_5_df = model_df[model_df$team_short_display_name %in% top_5,]
+# Sample size by entry year
+model_df %>%
+  count(entry_year)
 
-#NBA Minutes Played
-ggplot(data = top_5_df,
-       aes(x = team_short_display_name,
-           y = total_nba_min,
-           fill = team_short_display_name)) +
-  labs(title = 'Total NBA minutes',
-       x = 'College', 
-       y = 'Total Minutes'
-       ,fill = 'College Team') +
-  geom_col() + 
+# Players previously excluded
+model_df %>%
+  summarise(
+    below_250_min = sum(total_nba_min < 250),
+    proportion_below_250 = mean(total_nba_min < 250)
+  )
+
+# Inspect unmatched NBA players
+unmatched_nba <- nba_years1_3 %>%
+  anti_join(ncaa_final, by = c("player_name","entry_year" = "season"))
+
+head(unmatched_nba, 20)
+
+nba_box %>%
+  filter(season_type == 2) %>%
+  count(season)
+
+```
+
+```{r}
+# ----- Predictors/Summary Stats ----
+
+# Predictor definitions
+predictors <- c(
+  "points_per_game",
+  "stocks_per_game",
+  "ast_to_ratio",
+  "ft_pct",
+  "three_pct",
+  "min_per_game")
+
+responses <- c(
+  "log_nba_min",
+  "nba_gmsc_pg",
+  "nba_gmsc_36")
+
+predictor_labels <- c(
+  points_per_game = "Points per Game",
+  stocks_per_game = "Stocks per Game",
+  ast_to_ratio = "Assist-to-Turnover Ratio",
+  ft_pct = "Free Throw %",
+  three_pct = "Three Point %",
+  min_per_game = "Minutes per Game"
+)
+
+response_labels <- c(
+  total_nba_min = "Total NBA Minutes",
+  log_nba_min = "Log Total NBA Minutes",
+  nba_gmsc_pg = "Game Score per Game",
+  nba_gmsc_36 = "Game Score per 36",
+  total_nba_games = "Total NBA Games",
+  nba_pts_pg = "NBA Points per Game"
+)
+
+# Descriptive statistics
+summary_stats <- model_df %>%
+  select(
+    all_of(predictors),
+    total_nba_min,
+    all_of(responses)
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarise(
+    Mean = mean(Value),
+    SD = sd(Value),
+    Median = median(Value),
+    Min = min(Value),
+    Max = max(Value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    Variable = recode(Variable,!!!predictor_labels,!!!response_labels))
+# Turn summary statistics into a table 
+knitr::kable(
+  summary_stats,
+  digits = 2,
+  caption = "Descriptive Statistics"
+)
+```
+
+```{r}
+#| fig-width: 9
+#| fig-height: 6
+# ----- Reponse and Explanatory Variables  -------
+
+# Distribution of response variables
+model_df %>%
+  select(total_nba_min, log_nba_min, nba_gmsc_pg, nba_gmsc_36
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30, fill = "steelblue", color = "white") +
+  facet_wrap(~ response, scales = "free", ncol = 2,labeller = as_labeller(response_labels)) +
+  labs(title = "Distribution of NBA Performance Metrics", x = NULL, y = "Frequency") +
   theme_bw()
 
-#NBA Games Played
-ggplot(data = top_5_df,
-       aes(x = team_short_display_name,
-           y = total_nba_games,
-           fill = team_short_display_name)) +
-  labs(title = 'Total NBA games',x = 'College',y = 'Total games',fill = 'College Team')+
-  geom_col() + 
+# Distribution of explanatory variables
+
+#| fig-width: 10
+#| fig-height: 6
+model_df %>%
+  select(all_of(predictors)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 25, fill = "steelblue", color = "white") +
+  facet_wrap(~ predictor, scales = "free", ncol = 3,labeller = as_labeller(predictor_labels)) +
+  labs(title = "Distribution of Collegiate Statistics", x = NULL, y = "Frequency") +
   theme_bw()
 
-#NBA total points
-top_5_df |> group_by(team_short_display_name) |>
-  summarise(total_school_nba_points = sum(nba_pts_pg * total_nba_games, na.rm = TRUE)) |> 
-  ggplot(aes(x = team_short_display_name,
-             y = total_school_nba_points,
-             fill = team_short_display_name)) + 
-  geom_col() +
-  labs(title = 'Total NBA points',
-       x = 'College Team',
-       y = 'Total points',
-       fill = 'College Team') + 
+
+```
+
+```{r}
+# ---- Correlation ----
+# Among predictors
+library(corrplot)
+predictor_cor <- model_df %>%
+  select(all_of(predictors)) %>%
+  cor()
+
+colnames(predictor_cor) <- predictor_labels[predictors]
+rownames(predictor_cor) <- predictor_labels[predictors]
+
+corrplot(
+  predictor_cor,
+  method = "color",
+  type = "upper",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.cex = 0.8,
+  number.cex = 0.8,
+  diag = FALSE
+)
+
+# Correlation between predictors and responses
+response_cor <- cor(
+  model_df[, predictors],
+  model_df[, responses]
+)
+
+rownames(response_cor) <- predictor_labels[predictors]
+colnames(response_cor) <- response_labels[responses]
+
+response_cor_df <- as.data.frame(response_cor) %>%
+  rownames_to_column("predictor") %>%
+  pivot_longer(
+    cols = -predictor,
+    names_to = "response",
+    values_to = "correlation")
+
+ggplot(response_cor_df, aes(x = response, y = predictor,fill = correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(correlation, 2)), size = 4) +
+  scale_fill_gradient2(
+    low = "firebrick",
+    mid = "white",
+    high = "steelblue",
+    midpoint = 0,
+    limits = c(-1, 1)) +
+  labs(title = "Collegiate Performance and NBA Success", x = NULL, y = NULL,
+       fill = "Correlation") +
+  theme_bw() +
+  theme(panel.grid = element_blank())
+```
+
+```{r}
+# ------- Scatterplots -----
+# Scatterplots for each primary response variable
+plot_relationships <- function(response) {
+  model_df %>%
+    select(all_of(predictors), all_of(response)) %>%
+    pivot_longer(cols = all_of(predictors), names_to = "predictor", values_to = "value") %>%
+    ggplot(aes(x = value, y = .data[[response]])) +
+    geom_point(alpha = 0.35, color = "steelblue") +
+    geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = "red2") +
+    facet_wrap(~ predictor, scales = "free_x", ncol = 3, 
+               labeller = as_labeller(predictor_labels)) +
+    labs(title = paste("Collegiate Statistics and", response_labels[[response]]), x = NULL,
+         y = response_labels[[response]]) +
+    theme_bw()
+}
+
+plot_relationships("log_nba_min")
+plot_relationships("nba_gmsc_pg")
+plot_relationships("nba_gmsc_36")
+```
+
+```{r}
+# ------ Distribution By School and Position -----
+
+team_counts <- model_df %>%
+  count(team_short_display_name,sort = TRUE)
+
+head(team_counts, 15)
+
+team_counts %>%
+  slice_head(n = 15) %>%
+  ggplot(aes(x = reorder(team_short_display_name, n), y = n)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Most Represented Collegiate Programs", x = "College", 
+       y = "Number of Players") +
   theme_bw()
 
-## Analysis of player's college statistics impact on NBA career
-#How does a players college stats influence their nba games played and minutes played
+# NBA success by school
+top_10 <- team_counts %>%
+  slice_head(n = 10) %>%
+  pull(team_short_display_name)
 
-#College PPG vs Total NBA games
-model_df |> ggplot(aes(x = points_per_game,
-                       y = total_nba_games)) +
-  geom_point(col = 'purple') +
-  labs(title = 'College PPG vs NBA Games',x = 'College PPG',y = 'NBA Games') + 
+model_df %>%
+  filter(team_short_display_name %in% top_10) %>%
+  ggplot(aes(x = reorder(team_short_display_name,log_nba_min, FUN = median),y = log_nba_min)) +
+  geom_boxplot(fill = "lightblue") +
+  geom_jitter(width = 0.15, alpha = 0.4) +
+  coord_flip() +
+  labs(title = "Early-Career NBA Success by College", x = "College", 
+       y = "Log Total NBA Minutes") +
   theme_bw()
 
-#College PPG vs NBA PPG
-model_df |> ggplot(aes(x = points_per_game,
-                       y = nba_pts_pg)) +
-  geom_point(col = 'skyblue') +
-  labs(title = 'College PPG vs NBA PPG',x = 'College PPG',y = 'NBA PPG') + 
-  theme_bw()
+# Summary stats by position
+model_df %>%
+  group_by(position_group) %>%
+  summarise(
+    n = n(),
+    Mean_PPG = mean(points_per_game),
+    Mean_Stocks = mean(stocks_per_game),
+    Mean_AST_TO = mean(ast_to_ratio),
+    Mean_FT = mean(ft_pct),
+    Mean_Three = mean(three_pct),
+    Mean_MPG = mean(min_per_game),
+    .groups = "drop"
+  ) %>%
+  knitr::kable(
+    digits = 2,
+    caption = "Collegiate Performance by Position"
+  )
+# College predictors by position
+#| fig-width: 10
+#| fig-height: 6
 
-#With the rise in 3 point shooting another thing to investigate is does a players college 3 pt. % impact how many minutes and games they play in the NBA
+model_df %>%
+  select(position_group, all_of(predictors)) %>%
+  pivot_longer(
+    cols = all_of(predictors),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = position_group, y = value, fill = position_group)) +
+  geom_boxplot() +
+  facet_wrap(~ predictor,scales = "free_y",ncol = 3,labeller = as_labeller(predictor_labels)) +
+  labs(title = "Collegiate Performance by Position", x = NULL, y = NULL) +
+  theme_bw() +
+  theme(legend.position = "none")
 
-#College PPG vs Total NBA games
-model_df |> ggplot(aes(x = three_pct,
-                       y = total_nba_games)) +
-  geom_point(col = 'orange') +
-  labs(title = 'College 3% vs NBA Games',x = 'College 3%',y = 'NBA Games') + 
-  theme_bw()
+# NBA response variables by position
+#| fig-width: 10
+#| fig-height: 4
 
-#College 3% vs NBA Minutes
-model_df |> ggplot(aes(x = three_pct,
-                       y = total_nba_min)) +
-  geom_point(col = 'red') +
-  labs(title = 'College 3% vs NBA Minutes',x = 'College 3%',y = 'NBA Minutes') + 
-  theme_bw()
+model_df %>%
+  select(position_group, all_of(responses)) %>%
+  pivot_longer(
+    cols = all_of(responses),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = position_group, y = value, fill = position_group)) +
+  geom_boxplot() +
+  facet_wrap(~ response, scales = "free_y", ncol = 3, 
+             labeller = as_labeller(response_labels)) +
+  labs(title = "Early-Career NBA Performance by Position", x = NULL,y = NULL) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+```{r}
+## ----- Setting Up Models -----
+
+library(rjags)
+library(coda)
+
+library(rjags)
+library(coda)
+
+# Clean integer  for college teams and binary indicators for position
+model_df <- model_df %>%
+  filter(!is.na(position_group)) %>%
+  mutate(
+    team_id    = as.integer(as.factor(team_short_display_name)),
+    is_forward = as.integer(position_group == "Forward"),
+    is_center  = as.integer(position_group == "Center")
+  )
+
+# Standardize
+X_scaled <- model_df %>%
+  select(points_per_game, stocks_per_game, ast_to_ratio, ft_pct, three_pct, min_per_game) %>%
+  scale() %>%
+  as.data.frame()
+
+# Bundle data list for JAGS
+jags_data <- list(
+  N          = nrow(model_df),
+  J          = max(model_df$team_id),
+  team       = model_df$team_id,
+  y          = model_df$nba_gmsc_pg,
+  pts        = X_scaled$points_per_game,
+  stocks     = X_scaled$stocks_per_game,
+  ast_to     = X_scaled$ast_to_ratio,
+  ft         = X_scaled$ft_pct,
+  three      = X_scaled$three_pct,
+  min_pg     = X_scaled$min_per_game,
+  is_forward = model_df$is_forward,
+  is_center  = model_df$is_center
+)
+```
+
+```{r}
+# MODEL 1
+model1_string <- "
+# Complete Pooling (no Colleges)
+model {
+  # Likelihood
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha +
+             beta_pts * pts[i] +
+             beta_stocks * stocks[i] +
+             beta_ast_to * ast_to[i] +
+             beta_ft * ft[i] +
+             beta_three * three[i] +
+             beta_min * min_pg[i] +
+             beta_fwd * is_forward[i] +
+             beta_ctr * is_center[i]
+  }
+  # Weakly informative priors, everything is treated equaly with a SD (about 3.16) which
+  # creates a wide enough prior to let the liklihood do the bulk of predicting 
+  alpha       ~ dnorm(5, 0.01)
+  beta_pts    ~ dnorm(0, 0.1)
+  beta_stocks ~ dnorm(0, 0.1)
+  beta_ast_to ~ dnorm(0, 0.1)
+  beta_ft     ~ dnorm(0, 0.1)
+  beta_three  ~ dnorm(0, 0.1)
+  beta_min    ~ dnorm(0, 0.1)
+  beta_fwd    ~ dnorm(0, 0.1)
+  beta_ctr    ~ dnorm(0, 0.1)
+
+  # Residual precision
+  sigma ~ dunif(0, 20)
+  tau   <- pow(sigma, -2)
+}
+"
+  
+set.seed(347)
+jags_m1 <- jags.model(textConnection(model1_string), data = jags_data, n.chains = 3, 
+                      n.adapt = 1000)
+update(jags_m1, 2000)
+  
+params_m1 <- c("alpha", "beta_pts", "beta_stocks", "beta_ast_to",
+                "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")
+  
+samples_m1 <- coda.samples(jags_m1, variable.names = params_m1, n.iter = 5000)
+summary(samples_m1)
+```
+
+```{r}
+# ---- Model 2 -----
+model2_string <- "
+# Partial Pooling (with Colleges)
+model {
+  # Likelihood
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha_team[team[i]] +
+             beta_pts * pts[i] +
+             beta_stocks * stocks[i] +
+             beta_ast_to * ast_to[i] +
+             beta_ft * ft[i] +
+             beta_three * three[i] +
+             beta_min * min_pg[i] +
+             beta_fwd * is_forward[i] +
+             beta_ctr * is_center[i]
+  }
+
+  # Hierarchical team intercepts (partial pooling)
+  for (j in 1:J) {
+    alpha_team[j] ~ dnorm(mu_alpha, tau_team)
+  }
+
+  # Hyperpriors
+  # 5 = typical rookie game score production
+  mu_alpha   ~ dnorm(5, 0.01)
+  sigma_team ~ dunif(0, 10)
+  # converts SD to Tau
+  tau_team   <- pow(sigma_team, -2)
+
+  # Fixed effect priors, identical to model 1 for comparison
+  beta_pts    ~ dnorm(0, 0.1)
+  beta_stocks ~ dnorm(0, 0.1)
+  beta_ast_to ~ dnorm(0, 0.1)
+  beta_ft     ~ dnorm(0, 0.1)
+  beta_three  ~ dnorm(0, 0.1)
+  beta_min    ~ dnorm(0, 0.1)
+  beta_fwd    ~ dnorm(0, 0.1)
+  beta_ctr    ~ dnorm(0, 0.1)
+
+  # Residual precision
+  sigma ~ dunif(0, 20)
+  tau   <- pow(sigma, -2)
+}
+"
+  
+set.seed(42)
+jags_m2 <- jags.model(textConnection(model2_string), data = jags_data, n.chains = 3, 
+                      n.adapt = 1000)
+update(jags_m2, 2000)
+params_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
+                "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma",
+               "alpha_team")
+  
+samples_m2 <- coda.samples(jags_m2, variable.names = params_m2, n.iter = 5000)
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 12
+
+# --- DIC: Model Comparison--- 
+
+fixed_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
+              "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")
+effectiveSize(samples_m2[, fixed_m2])
+
+# Trace & density plots for visual MCMC check
+plot(samples_m2[, c("mu_alpha", "sigma_team", "beta_pts", 
+                    "beta_stocks", "beta_fwd", "beta_ctr")])
+
+
+# Deviance Information Criterion (DIC) — lower indicates better predictive fit
+dic_m1 <- dic.samples(jags_m1, n.iter = 5000, type = "pD")
+dic_m2 <- dic.samples(jags_m2, n.iter = 5000, type = "pD")
+
+print(dic_m1)
+print(dic_m2)
+```
+
+```{r}
+# --- Prediction ---
+# Convert MCMC chains into one plain matrix
+post <- as.matrix(samples_m2)
+
+# Pick a player in the model dataframe 
+i <- which(model_df$player_name == "Seth Curry")
+
+# Compute predicted mean across all 15,000 MCMC draws
+team_col <- paste0("alpha_team[", jags_data$team[i], "]")
+
+mu_pred <- post[, team_col] +
+  post[, "beta_pts"]    * jags_data$pts[i] +
+  post[, "beta_stocks"] * jags_data$stocks[i] +
+  post[, "beta_ast_to"] * jags_data$ast_to[i] +
+  post[, "beta_ft"]     * jags_data$ft[i] +
+  post[, "beta_three"]  * jags_data$three[i] +
+  post[, "beta_min"]    * jags_data$min_pg[i] +
+  post[, "beta_fwd"]    * jags_data$is_forward[i] +
+  post[, "beta_ctr"]    * jags_data$is_center[i]
+
+# Add player-level random noise to get the full posterior predictive distribution
+y_pred <- rnorm(length(mu_pred), mean = mu_pred, sd = post[, "sigma"])
+
+# Compare predicted vs. actual NBA Game Score per game
+cat("Player:", model_df$player_name[i], "\n")
+cat("Actual NBA Game Score/G:", round(model_df$nba_gmsc_pg[i], 2), "\n")
+cat("Predicted Mean:", round(mean(y_pred), 2), "\n")
+cat("95% Prediction Interval:", round(quantile(y_pred, c(0.025, 0.975)), 2), "\n")
+
+# Quick histogram of the player's predicted NBA Game Score
+hist(y_pred, breaks = 40, col = "lightblue2",
+     main = paste("Posterior Prediction:", model_df$player_name[i]),
+     xlab = "Predicted NBA Game Score per Game")
+abline(v = model_df$nba_gmsc_pg[i], col = "red", lwd = 2)
+```

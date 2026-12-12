@@ -960,6 +960,8 @@ params_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to
   
 samples_m2 <- coda.samples(jags_m2, variable.names = params_m2, n.iter = 5000)
 
+#| fig-width: 8
+#| fig-height: 12
 # ----- DIC ----
 fixed_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to",
               "beta_ft", "beta_three", "beta_min", "beta_fwd", "beta_ctr", "sigma")

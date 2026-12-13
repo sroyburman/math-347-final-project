@@ -592,7 +592,7 @@ model {
   }
   # Weakly informative priors, everything is treated equaly with a SD (about 3.16) which
   # creates a wide enough prior to let the liklihood do the bulk of predicting 
-  alpha       ~ dnorm(5, 0.01)
+  alpha       ~ dnorm(8, 0.01)
   beta_pts    ~ dnorm(0, 0.1)
   beta_stocks ~ dnorm(0, 0.1)
   beta_ast_to ~ dnorm(0, 0.1)
@@ -646,7 +646,7 @@ model {
 
   # Hyperpriors
   # 5 = typical rookie game score production
-  mu_alpha   ~ dnorm(5, 0.01)
+  mu_alpha   ~ dnorm(8, 0.01)
   sigma_team ~ dunif(0, 10)
   # converts SD to Tau
   tau_team   <- pow(sigma_team, -2)

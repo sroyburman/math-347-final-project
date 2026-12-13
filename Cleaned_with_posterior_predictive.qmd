@@ -676,6 +676,7 @@ params_m2 <- c("mu_alpha", "sigma_team", "beta_pts", "beta_stocks", "beta_ast_to
                "alpha_team")
   
 samples_m2 <- coda.samples(jags_m2, variable.names = params_m2, n.iter = 5000)
+summary(samples_m2)
 ```
 
 ```{r}

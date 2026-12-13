@@ -1,6 +1,6 @@
 ---
 title: "From College to the NBA: Bayesian Forecasting of Player Performance and Development"
-Authors: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, Zach Berner"
+author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, Zach Berner"
 format: pdf
 ---
 

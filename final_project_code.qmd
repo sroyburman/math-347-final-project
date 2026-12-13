@@ -951,7 +951,7 @@ show_player <- function(df, pp, i, label) {
        xlab = "NBA Game Score per game", xlim = range(draws, df$nba_gmsc_pg[i]))
   abline(v = df$nba_gmsc_pg[i], col = "red", lwd = 2)
 }
-i <- which(model_df$player_name == "Seth Curry")
+i <- which(model_df$player_name == "Markelle Fultz")
 if (length(i) == 1) show_player(model_df, pp_m2, i, "In-sample illustration")
 candidates <- which(test_df$entry_year == 2022)
 if (!length(candidates)) candidates <- seq_len(nrow(test_df))

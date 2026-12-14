@@ -1,1 +1,1270 @@
+---
+title: "From College to the NBA: Bayesian Forecasting of Player Performance"
+author: "Eric Zhang, Kreekor Karageuzian, Sage Roy-Burman, and Zach Berner"
+subtitle: "Math 347 Final Project"
+format:
+  pdf:
+    geometry: margin=1in
+    fontsize: 11pt
+    fig-pos: "H"
+execute:
+  echo: false
+  message: false
+  warning: false
+  error: false
+---
+
+```{r}
+#| label: analysis-01
+#| include: false
+# ----- College Data Cleaning ----
+# Install packages
+library(tidyverse)
+library(hoopR)
+
+
+# Load NCAA player box scores
+mbb_box <- load_mbb_player_box(seasons = 2013:2022)
+
+# Load NBA player box scores
+nba_box <- load_nba_player_box(seasons = 2008:2025)
+
+# Consolidate collegiate position categories
+
+mbb_box <- mbb_box %>%
+  mutate(position_group = case_when(athlete_position_abbreviation %in%
+                                    c("G", "PG", "SG", "G-F") ~ "Guard",
+                                    athlete_position_abbreviation %in%
+                                    c("F", "SF", "PF", "F-C") ~ "Forward",
+                                    athlete_position_abbreviation == "C" ~ "Center",
+                                    TRUE ~ NA_character_))
+
+# Function to identify the most frequently recorded position
+get_position <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0) {
+    return(NA_character_)
+  }
+  names(which.max(table(x)))
+  }
+
+# Aggregate NCAA statistics by player and season
+ncaa_season <- mbb_box %>%
+  filter(!is.na(minutes), minutes > 0) %>%
+  group_by(athlete_id, athlete_display_name, team_short_display_name,season) %>%
+  summarize(position_group = get_position(position_group),
+            games = n(),
+            total_min = sum(minutes),
+            # Scoring
+            pts = sum(points),
+            fgm = sum(field_goals_made),
+            fga = sum(field_goals_attempted),
+            # Free throws
+            ftm = sum(free_throws_made),
+            fta = sum(free_throws_attempted),
+            # Three-point shooting
+            threes = sum(three_point_field_goals_made),
+            threesAtt = sum(three_point_field_goals_attempted),
+            # Other box-score statistics
+            reb = sum(rebounds),
+            ast = sum(assists),
+            tov = sum(turnovers),
+            stl = sum(steals),
+            blk = sum(blocks),
+            .groups = "drop"
+            )
+
+# Identify each player's final collegiate season
+
+ncaa_final <- ncaa_season %>%
+  group_by(athlete_id) %>%
+  filter(season == max(season)) %>%
+  ungroup() %>%
+  filter(games >= 10,total_min >= 200)
+
+# Construct collegiate performance metrics
+ncaa_final <- ncaa_final %>%
+  mutate(
+    player_name = athlete_display_name,
+    # Per-game statistics
+    min_per_game = total_min / games,
+    points_per_game = pts / games,
+    stocks_per_game = (stl + blk) / games,
+    # Per-40-minute statistics
+    points_per_40 = 40 * pts / total_min,
+    rebounds_per_40 = 40 * reb / total_min,
+    assists_per_40 = 40 * ast / total_min,
+    turnovers_per_40 = 40 * tov / total_min,
+    steals_per_40 = 40 * stl / total_min,
+    blocks_per_40 = 40 * blk / total_min,
+    three_att_per_40 = 40 * threesAtt / total_min,
+    # Raw shooting percentages
+    ft_pct_raw = ifelse(fta > 0, ftm / fta, NA_real_),
+    three_pct_raw = ifelse(threesAtt > 0,threes / threesAtt, NA_real_),
+    # Bayesian shrinkage of shooting percentages
+    ft_pct = (ftm + 14) / (fta + 20),
+    three_pct = (threes + 7) / (threesAtt + 20),
+    # True shooting percentage
+    ts_pct = ifelse(fga + 0.44 * fta > 0, pts / (2 * (fga + 0.44 * fta)), NA_real_),
+    # Retain original assist-to-turnover metric
+    ast_to_ratio = ast / pmax(tov, 1))
+```
+
+```{r}
+#| label: analysis-02
+#| include: false
+# ---- NBA Data Cleaning ----
+# Filter to regular-season NBA appearances
+nba_clean <- nba_box %>%
+  filter(!is.na(minutes), minutes > 0, season_type == 2)
+
+# Calculate Hollinger Game Score
+nba_clean <- nba_clean %>%
+  mutate(
+    game_score =
+      points +
+      0.4 * field_goals_made -
+      0.7 * field_goals_attempted -
+      0.4 * (free_throws_attempted -
+               free_throws_made) +
+      0.7 * offensive_rebounds +
+      0.3 * defensive_rebounds +
+      steals +
+      0.7 * assists +
+      0.7 * blocks -
+      0.4 * fouls -
+      turnovers
+  )
+
+# Aggregate NBA statistics by player and season
+nba_season <- nba_clean %>%
+  group_by(athlete_id, season) %>%
+  summarize(
+    player_name = first(athlete_display_name),
+    nba_games = n(),
+    nba_min = sum(minutes),
+    nba_pts = sum(points),
+    nba_reb = sum(rebounds),
+    nba_ast = sum(assists),
+    nba_stl = sum(steals),
+    nba_blk = sum(blocks),
+    nba_tov = sum(turnovers),
+    nba_threes = sum(three_point_field_goals_made),
+    nba_threes_att = sum(three_point_field_goals_attempted),
+    nba_gmsc = sum(game_score),
+    .groups = "drop") %>%
+  rename(nba_athlete_id = athlete_id)
+
+# Identify each player's first three NBA seasons
+nba_long <- nba_season %>%
+  group_by(nba_athlete_id) %>%
+  mutate(rookie_season = min(season), entry_year = rookie_season - 1,
+         nba_year_num = season - rookie_season + 1) %>%
+  ungroup() %>%
+  # Inferred NBA entry cohorts 2013–2022
+  filter(
+    entry_year >= 2013,
+    entry_year <= 2022,
+    nba_year_num >= 1,
+    nba_year_num <= 3
+  )
+
+# Aggregate performance across first three NBA seasons
+nba_years1_3 <- nba_long %>%
+  group_by(nba_athlete_id, entry_year) %>%
+  summarize(
+    player_name = first(player_name),
+    # Cumulative NBA performance
+    total_nba_games = sum(nba_games),
+    total_nba_min = sum(nba_min),
+    total_nba_pts = sum(nba_pts),
+    total_nba_gmsc = sum(nba_gmsc),
+    # Per-game performance
+    nba_pts_pg = total_nba_pts / total_nba_games,
+    nba_min_pg = total_nba_min / total_nba_games,
+    nba_gmsc_pg = total_nba_gmsc / total_nba_games,
+    # Per-36-minute performance
+    nba_pts_36 = 36 * total_nba_pts / total_nba_min,
+    nba_gmsc_36 = 36 * total_nba_gmsc / total_nba_min,
+    # Other potential response variables
+    nba_reb_pg = sum(nba_reb) / total_nba_games,
+    nba_ast_pg = sum(nba_ast) / total_nba_games,
+    nba_stocks_pg = sum(nba_stl + nba_blk) / total_nba_games,
+    nba_ast_to_ratio = sum(nba_ast) / pmax(sum(nba_tov), 1),
+    nba_threes_pct = ifelse(sum(nba_threes_att) > 0, sum(nba_threes) / sum(nba_threes_att),
+                            NA_real_), .groups = "drop")
+```
+
+```{r}
+#| label: analysis-03
+#| include: false
+# ----- Duplicate Checking ----
+# Check for duplicate player-game records before relying on row counts
+ncaa_game_duplicates <- mbb_box %>%
+  as_tibble() %>%
+  filter(!is.na(minutes), minutes > 0) %>%
+  count(athlete_id, game_id) %>% filter(n > 1)
+nba_game_duplicates <- nba_clean %>%
+  as_tibble() %>%
+  count(athlete_id, game_id) %>% filter(n > 1)
+nrow(ncaa_game_duplicates)
+nrow(nba_game_duplicates)
+stopifnot(nrow(ncaa_game_duplicates) == 0, nrow(nba_game_duplicates) == 0)
+
+# Check for duplicate NCAA player-season observations
+ncaa_final %>%
+  count(athlete_id, season) %>%
+  filter(n > 1)
+
+# Check for duplicate player names within entry cohorts
+nba_years1_3 %>%
+  count(player_name, entry_year) %>%
+  filter(n > 1)
+
+# Resolve distinct players with identical names: Tony Mitchell (Alabama vs North Texas)
+nba_years1_3 <- nba_years1_3 %>%
+  filter(nba_athlete_id != 2489010)
+
+# Resolve distinct players named Jalen Johnson and Jaylin Williams
+ncaa_final <- ncaa_final %>%
+  filter(
+    !athlete_id %in% c(4066817, 4431776)
+  )
+```
+
+```{r}
+#| label: analysis-04
+#| include: false
+# ---- Joining Data -----
+
+# Join NCAA and NBA datasets
+model_df <- ncaa_final %>%
+  inner_join(nba_years1_3, by = c("player_name", "season" = "entry_year"), relationship = "one-to-one") %>%
+  mutate(entry_year = season, team_id = as.integer(as.factor(team_short_display_name)),
+         # Potential response to log values 
+         log_nba_min = log1p(total_nba_min),
+         log_nba_games = log1p(total_nba_games)) %>%
+  select(-athlete_display_name)
+
+# Manually resolve missing position for TyTy Washington Jr.
+model_df <- model_df %>%
+  mutate(position_group = if_else(player_name == "TyTy Washington Jr." & is.na(position_group),
+                                  "Guard",
+                                  as.character(position_group)),
+         position_group = factor(position_group,levels = c("Guard", "Forward", "Center")))
+
+# Examine the final dataset
+head(model_df)
+dim(model_df)
+
+
+# Verify unique players
+n_distinct(model_df$athlete_id)
+model_df %>%
+  count(athlete_id) %>%
+  filter(n > 1)
+
+# Missing observations by variable
+sort(colSums(is.na(model_df)), decreasing = TRUE)
+
+# Sample size by entry year
+model_df %>%
+  count(entry_year)
+
+# Players previously excluded
+model_df %>%
+  summarize(
+    below_250_min = sum(total_nba_min < 250),
+    proportion_below_250 = mean(total_nba_min < 250)
+  )
+
+# Inspect unmatched NBA players
+unmatched_nba <- nba_years1_3 %>%
+  anti_join(ncaa_final, by = c("player_name","entry_year" = "season"))
+
+head(unmatched_nba, 20)
+
+nba_box %>%
+  as_tibble() %>%
+  filter(season_type == 2) %>%
+  count(season)
+```
+
+```{r}
+#| label: analysis-05
+#| include: false
+# ----- Predictors/Summary Stats ----
+
+# Predictor definitions
+predictors <- c(
+  "points_per_game",
+  "stocks_per_game",
+  "ast_to_ratio",
+  "ft_pct",
+  "three_pct",
+  "min_per_game")
+
+responses <- c(
+  "log_nba_min",
+  "nba_gmsc_pg",
+  "nba_gmsc_36")
+
+predictor_labels <- c(
+  points_per_game = "Points per Game",
+  stocks_per_game = "Stocks per Game",
+  ast_to_ratio = "Assist-to-Turnover Ratio",
+  ft_pct = "Free Throw %",
+  three_pct = "Three Point %",
+  min_per_game = "Minutes per Game"
+)
+
+response_labels <- c(
+  total_nba_min = "Total NBA Minutes",
+  log_nba_min = "Log Total NBA Minutes",
+  nba_gmsc_pg = "Game Score per Game",
+  nba_gmsc_36 = "Game Score per 36",
+  total_nba_games = "Total NBA Games",
+  nba_pts_pg = "NBA Points per Game"
+)
+
+stopifnot(nrow(model_df) == n_distinct(model_df$athlete_id),
+          nrow(model_df) == n_distinct(model_df$nba_athlete_id),
+          !anyNA(model_df$position_group), !anyNA(model_df$team_short_display_name),
+          all(is.finite(as.matrix(model_df[, c(predictors, responses)]))))
+
+# Descrptive statistics
+summary_stats <- model_df %>%
+  select(
+    all_of(predictors),
+    total_nba_min,
+    all_of(responses)
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "Variable",
+    values_to = "Value"
+  ) %>%
+  group_by(Variable) %>%
+  summarize(
+    Mean = mean(Value),
+    SD = sd(Value),
+    Median = median(Value),
+    Min = min(Value),
+    Max = max(Value),
+    .groups = "drop"
+  ) %>%
+  # AI-assisted (ChatGPT): prompt dated 2026-12-10; modified by group. This code
+  # recodes the variable labels to be more readable names. It was easy to check if
+  # it worked, since the table output shows full variable names.
+  mutate(
+    Variable = recode(Variable,!!!predictor_labels,!!!response_labels))
+# Turn summary statistics into a table 
+knitr::kable(
+  summary_stats,
+  digits = 2,
+  caption = "Descriptive Statistics"
+)
+```
+
+```{r}
+#| label: analysis-06
+#| include: false
+# ----- Reponse and Explanatory Variables  -------
+
+# Distribution of response variables
+model_df %>%
+  select(total_nba_min, log_nba_min, nba_gmsc_pg, nba_gmsc_36
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 30, fill = "steelblue", color = "white") +
+  facet_wrap(~ response, scales = "free", ncol = 2,labeller = as_labeller(response_labels)) +
+  labs(title = "Distribution of NBA Performance Metrics", x = NULL, y = "Frequency") +
+  theme_bw()
+```
+
+```{r}
+#| label: analysis-07
+#| include: false
+# Distribution of explanatory variables
+
+model_df %>%
+  select(all_of(predictors)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 25, fill = "steelblue", color = "white") +
+  facet_wrap(~ predictor, scales = "free", ncol = 3,labeller = as_labeller(predictor_labels)) +
+  labs(title = "Distribution of Collegiate Statistics", x = NULL, y = "Frequency") +
+  theme_bw()
+```
+
+```{r}
+#| label: analysis-08
+#| include: false
+# ---- Correlation ----
+# Among predictors
+library(corrplot)
+predictor_cor <- model_df %>%
+  select(all_of(predictors)) %>%
+  cor()
+
+colnames(predictor_cor) <- predictor_labels[predictors]
+rownames(predictor_cor) <- predictor_labels[predictors]
+
+corrplot(
+  predictor_cor,
+  method = "color",
+  type = "upper",
+  addCoef.col = "black",
+  tl.col = "black",
+  tl.cex = 0.8,
+  number.cex = 0.8,
+  diag = FALSE
+)
+
+# Correlation between predictors and responses
+response_cor <- cor(
+  model_df[, predictors],
+  model_df[, responses]
+)
+
+rownames(response_cor) <- predictor_labels[predictors]
+colnames(response_cor) <- response_labels[responses]
+
+response_cor_df <- as.data.frame(response_cor) %>%
+  rownames_to_column("predictor") %>%
+  pivot_longer(
+    cols = -predictor,
+    names_to = "response",
+    values_to = "correlation")
+
+ggplot(response_cor_df, aes(x = response, y = predictor,fill = correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(correlation, 2)), size = 4) +
+  scale_fill_gradient2(
+    low = "firebrick",
+    mid = "white",
+    high = "steelblue",
+    midpoint = 0,
+    limits = c(-1, 1)) +
+  labs(title = "Collegiate Performance and NBA Success", x = NULL, y = NULL,
+       fill = "Correlation") +
+  theme_bw() +
+  theme(panel.grid = element_blank())
+```
+
+```{r}
+#| label: analysis-09
+#| include: false
+# ------- Scatterplots -----
+# Scatterplots for each primary response variable
+plot_relationships <- function(response) {
+  model_df %>%
+    select(all_of(predictors), all_of(response)) %>%
+    pivot_longer(cols = all_of(predictors), names_to = "predictor", values_to = "value") %>%
+    ggplot(aes(x = value, y = .data[[response]])) +
+    geom_point(alpha = 0.35, color = "steelblue") +
+    geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = "red2") +
+    facet_wrap(~ predictor, scales = "free_x", ncol = 3, 
+               labeller = as_labeller(predictor_labels)) +
+    labs(title = paste("Collegiate Statistics and", response_labels[[response]]), x = NULL,
+         y = response_labels[[response]]) +
+    theme_bw()
+}
+
+plot_relationships("log_nba_min")
+plot_relationships("nba_gmsc_pg")
+plot_relationships("nba_gmsc_36")
+```
+
+```{r}
+#| label: analysis-10
+#| include: false
+# ------ Distribution By School and Position -----
+
+team_counts <- model_df %>%
+  count(team_short_display_name,sort = TRUE)
+
+head(team_counts, 15)
+
+team_counts %>%
+  slice_head(n = 15) %>%
+  ggplot(aes(x = reorder(team_short_display_name, n), y = n)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Most Represented Collegiate Programs", x = "College", 
+       y = "Number of Players") +
+  theme_bw()
+
+# NBA success by school
+top_10 <- team_counts %>%
+  slice_head(n = 10) %>%
+  pull(team_short_display_name)
+
+model_df %>%
+  filter(team_short_display_name %in% top_10) %>%
+  ggplot(aes(x = reorder(team_short_display_name,log_nba_min, FUN = median),y = log_nba_min)) +
+  geom_boxplot(fill = "lightblue") +
+  geom_jitter(width = 0.15, alpha = 0.4) +
+  coord_flip() +
+  labs(title = "Early-Career NBA Success by College", x = "College", 
+       y = "Log Total NBA Minutes") +
+  theme_bw()
+
+team_counts %>%
+  summarize(Teams = n(), Median_size = median(n),
+            Singleton_teams = sum(n == 1), Teams_below_5 = sum(n < 5)) %>%
+  knitr::kable(caption = "Team group sizes")
+
+model_df %>%
+  filter(team_short_display_name %in% top_10) %>%
+  ggplot(aes(x = reorder(team_short_display_name, nba_gmsc_pg, median),
+             y = nba_gmsc_pg)) +
+  geom_boxplot(fill = "lightblue") +
+  geom_jitter(width = 0.15, alpha = 0.4) + coord_flip() +
+  labs(title = "NBA Game Score by College", x = "College", y = "Game Score per game") +
+  theme_bw()
+
+# Summary stats by position
+model_df %>%
+  group_by(position_group) %>%
+  summarize(
+    n = n(),
+    Mean_PPG = mean(points_per_game),
+    Mean_Stocks = mean(stocks_per_game),
+    Mean_AST_TO = mean(ast_to_ratio),
+    Mean_FT = mean(ft_pct),
+    Mean_Three = mean(three_pct),
+    Mean_MPG = mean(min_per_game),
+    .groups = "drop"
+  ) %>%
+  knitr::kable(
+    digits = 2,
+    caption = "Collegiate Performance by Position"
+  )
+```
+
+```{r}
+#| label: analysis-11
+#| include: false
+# College predictors by position
+
+model_df %>%
+  select(position_group, all_of(predictors)) %>%
+  pivot_longer(
+    cols = all_of(predictors),
+    names_to = "predictor",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = position_group, y = value, fill = position_group)) +
+  geom_boxplot() +
+  facet_wrap(~ predictor,scales = "free_y",ncol = 3,labeller = as_labeller(predictor_labels)) +
+  labs(title = "Collegiate Performance by Position", x = NULL, y = NULL) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+```{r}
+#| label: analysis-12
+#| include: false
+# NBA response variables by position
+
+model_df %>%
+  select(position_group, all_of(responses)) %>%
+  pivot_longer(
+    cols = all_of(responses),
+    names_to = "response",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = position_group, y = value, fill = position_group)) +
+  geom_boxplot() +
+  facet_wrap(~ response, scales = "free_y", ncol = 3, 
+             labeller = as_labeller(response_labels)) +
+  labs(title = "Early-Career NBA Performance by Position", x = NULL,y = NULL) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+```{r}
+#| label: analysis-13
+#| include: false
+library(rjags)
+library(coda)
+
+coef_names <- c("beta_pts", "beta_stocks", "beta_ast_to", "beta_ft",
+                "beta_three", "beta_min", "beta_fwd", "beta_ctr")
+coef_labels <- c(unname(predictor_labels[predictors]), "Forward vs Guard", "Center vs Guard")
+
+# Fit preprocessing on a reference sample; reuse it unchanged for new players.
+prep <- function(df, reference = df) {
+  center <- sapply(reference[predictors], mean)
+  spread <- sapply(reference[predictors], sd)
+  stopifnot(all(is.finite(spread)), all(spread > 0))
+  X <- scale(as.matrix(df[predictors]), center = center, scale = spread)
+  cbind(X, is_forward = as.integer(df$position_group == "Forward"),
+        is_center = as.integer(df$position_group == "Center"))
+}
+make_data <- function(df, X, hierarchical = FALSE, prior_prec = 0.25,
+                      team_prec = 0.25) {
+  d <- list(N = nrow(df), P = ncol(X), X = unname(X), y = df$nba_gmsc_pg,
+            prior_prec = prior_prec)
+  if (hierarchical) {
+    d$team <- as.integer(factor(df$team_short_display_name))
+    d$J <- max(d$team)
+    d$team_prec <- team_prec
+  }
+  d
+}
+X_scaled <- prep(model_df)
+jags_data <- make_data(model_df, X_scaled)
+jags_data_m2 <- make_data(model_df, X_scaled, TRUE)
+model_df$team_id <- jags_data_m2$team
+```
+
+```{r}
+#| label: analysis-14
+#| include: false
+model1_string <- "
+model {
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha + inprod(beta[1:P], X[i,1:P])
+  }
+  alpha ~ dnorm(8, 0.04)
+  for (j in 1:P) { beta[j] ~ dnorm(0, prior_prec) }
+  sigma ~ dnorm(0, 0.04) T(0,)
+  tau <- pow(sigma, -2)
+}"
+
+# Reusable fitting routine: adaptation, burn-in and posterior sampling.
+fit_model <- function(code, data, params) {
+  fit <- jags.model(textConnection(code), data = data,
+                    n.chains = 3, n.adapt = 1000)
+  update(fit, 2000)
+  samples <- coda.samples(fit, variable.names = params, n.iter = 5000)
+  return(list(fit = fit, samples = samples))
+}
+beta_nodes <- paste0("beta[", 1:8, "]")
+params_m1 <- c("alpha", beta_nodes, "sigma")
+m1 <- fit_model(model1_string, jags_data, params_m1)
+jags_m1 <- m1$fit
+samples_m1 <- m1$samples
+summary(samples_m1)
+```
+
+```{r}
+#| label: analysis-15
+#| include: false
+model2_string <- "
+model {
+  for (i in 1:N) {
+    y[i] ~ dnorm(mu[i], tau)
+    mu[i] <- alpha_team[team[i]] + inprod(beta[1:P], X[i,1:P])
+  }
+  for (j in 1:J) {
+    z_team[j] ~ dnorm(0, 1)
+    alpha_team[j] <- mu_alpha + sigma_team * z_team[j]
+  }
+  mu_alpha ~ dnorm(8, 0.04)
+  sigma_team ~ dnorm(0, team_prec) T(0,)
+  for (j in 1:P) { beta[j] ~ dnorm(0, prior_prec) }
+  sigma ~ dnorm(0, 0.04) T(0,)
+  tau <- pow(sigma, -2)
+}"
+fixed_m2 <- c("mu_alpha", "sigma_team", beta_nodes, "sigma")
+params_m2 <- c(fixed_m2, "alpha_team")
+m2 <- fit_model(model2_string, jags_data_m2, params_m2)
+jags_m2 <- m2$fit
+samples_m2 <- m2$samples
+summary(samples_m2[, fixed_m2])
+```
+
+```{r}
+#| label: analysis-16
+#| include: false
+diagnostics <- function(samples) {
+  rhat <- gelman.diag(samples, multivariate = FALSE, autoburnin = FALSE)$psrf
+  ess <- effectiveSize(samples)
+  tibble(Parameter = rownames(rhat), Rhat = rhat[,1],
+         Rhat_upper = rhat[,2], ESS = unname(ess[rownames(rhat)]))
+}
+diag_m1 <- diagnostics(samples_m1)
+diag_m2 <- diagnostics(samples_m2)
+knitr::kable(diag_m1, digits = 3, caption = "Model 1 convergence")
+knitr::kable(filter(diag_m2, Parameter %in% fixed_m2), digits = 3,
+             caption = "Model 2 population parameter convergence")
+knitr::kable(slice_max(diag_m2, Rhat, n = 10, with_ties = FALSE), digits = 3,
+             caption = "Model 2: ten largest R-hat values, including team intercepts")
+```
+
+```{r}
+#| label: analysis-17
+#| include: false
+#| fig-width: 10
+#| fig-height: 12
+plot(samples_m1[, c("alpha", "beta[1]", "beta[2]", "sigma")])
+plot(samples_m2[, c("mu_alpha", "sigma_team", "beta[1]", "beta[2]", "sigma")])
+autocorr.plot(samples_m2[, c("sigma_team", "sigma")])
+```
+
+```{r}
+#| label: analysis-18
+#| include: false
+summarize_draws <- function(draws) {
+  tibble(Parameter = colnames(draws), Mean = colMeans(draws),
+         SD = apply(draws, 2, sd), Lower = apply(draws, 2, quantile, .025),
+         Upper = apply(draws, 2, quantile, .975),
+         Prob_positive = colMeans(draws > 0))
+}
+coef_summary <- bind_rows(
+  summarize_draws(as.matrix(samples_m1)[, beta_nodes, drop = FALSE]) %>% mutate(Model = "Complete pooling"),
+  summarize_draws(as.matrix(samples_m2)[, beta_nodes, drop = FALSE]) %>% mutate(Model = "Partial pooling")
+) %>% mutate(Predictor = factor(coef_labels[match(Parameter, beta_nodes)],
+                                levels = rev(coef_labels)))
+knitr::kable(select(coef_summary, Model, Predictor, Mean, SD, Lower, Upper, Prob_positive),
+             digits = 3, caption = "Posterior coefficient estimates")
+ggplot(coef_summary, aes(x = Predictor, y = Mean, color = Model)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(ymin = Lower, ymax = Upper), position = position_dodge(width = .5)) +
+  coord_flip() + labs(x = NULL, y = "Change in NBA Game Score per game") + theme_bw()
+
+# Ranking uncertainty for continuous coefficients only
+rank_summary <- function(samples, label) {
+  b <- as.matrix(samples)[, beta_nodes[1:6], drop = FALSE]
+  tibble(Model = label, Predictor = coef_labels[1:6],
+         Probability_largest = tabulate(max.col(abs(b), ties.method = "first"), nbins = 6) / nrow(b))
+}
+knitr::kable(bind_rows(rank_summary(samples_m1, "Complete pooling"),
+                       rank_summary(samples_m2, "Partial pooling")), digits = 3,
+             caption = "Posterior probability of largest absolute continuous coefficient")
+```
+
+```{r}
+#| label: analysis-19
+#| include: false
+post_m2 <- as.matrix(samples_m2)
+team_lookup <- model_df %>% count(team_id, team_short_display_name) %>% arrange(team_id)
+team_draws <- post_m2[, paste0("alpha_team[", team_lookup$team_id, "]"), drop = FALSE]
+team_summary <- bind_cols(team_lookup, select(summarize_draws(team_draws), -Parameter))
+team_summary %>% slice_max(n, n = 15, with_ties = FALSE) %>%
+  ggplot(aes(x = reorder(team_short_display_name, Mean), y = Mean)) +
+  geom_hline(yintercept = mean(post_m2[, "mu_alpha"]), linetype = "dashed") +
+  geom_pointrange(aes(ymin = Lower, ymax = Upper), color = "steelblue") +
+  coord_flip() + labs(title = "Posterior team intercepts", x = NULL,
+                      y = "Expected Game Score per game for reference player") + theme_bw()
+icc <- post_m2[, "sigma_team"]^2 / (post_m2[, "sigma_team"]^2 + post_m2[, "sigma"]^2)
+knitr::kable(summarize_draws(cbind(sigma_team = post_m2[, "sigma_team"], ICC = icc)),
+             digits = 3, caption = "Between-team variation and residual intraclass correlation")
+ggplot(tibble(sigma_team = post_m2[, "sigma_team"]), aes(sigma_team)) +
+  geom_density(fill = "steelblue", alpha = .4) + theme_bw()
+```
+
+```{r}
+#| label: analysis-20
+#| include: false
+# Prior predictive simulations conditional on the observed design.
+set.seed(347)
+prior_predict <- function(X, team = NULL, B = 500) {
+  out <- matrix(NA_real_, B, nrow(X))
+  for (b in seq_len(B)) {
+    mu <- rnorm(1, 8, 5) + drop(X %*% rnorm(ncol(X), 0, 2))
+    if (!is.null(team)) mu <- mu + rnorm(max(team), 0, abs(rnorm(1, 0, 2)))[team]
+    out[b, ] <- rnorm(nrow(X), mu, abs(rnorm(1, 0, 5)))
+  }
+  out
+}
+# Prediction for observed or new teams; a new team's draw is shared by its players.
+predict_draws <- function(samples, X, teams = NULL, known_teams = NULL, B = 1000) {
+  post <- as.matrix(samples)
+  post <- post[sample.int(nrow(post), min(B, nrow(post))), , drop = FALSE]
+  mu <- post[, beta_nodes, drop = FALSE] %*% t(X)
+  if (is.null(teams)) {
+    mu <- sweep(mu, 1, post[, "alpha"], "+")
+  } else {
+    stopifnot(!anyNA(teams), !is.null(known_teams))
+    for (school in unique(as.character(teams))) {
+      k <- match(school, known_teams)
+      a <- if (is.na(k)) rnorm(nrow(post), post[, "mu_alpha"], post[, "sigma_team"]) else
+        post[, paste0("alpha_team[", k, "]")]
+      cols <- which(teams == school)
+      mu[, cols] <- sweep(mu[, cols, drop = FALSE], 1, a, "+")
+    }
+  }
+  yrep <- mu + matrix(rnorm(length(mu), sd = rep(post[, "sigma"], ncol(mu))), nrow(mu))
+  list(mu = mu, yrep = yrep, sigma = post[, "sigma"])
+}
+plot_ppc <- function(y, yrep, title) {
+  ds <- lapply(seq_len(min(50, nrow(yrep))), function(i) density(yrep[i, ]))
+  obs <- density(y)
+  xl <- range(obs$x, unlist(lapply(ds, function(d) d$x)))
+  yl <- c(0, max(obs$y, unlist(lapply(ds, function(d) d$y))))
+  plot(obs, xlim = xl, ylim = yl, lwd = 3, main = title, xlab = "Game Score per game")
+  for (d in ds) lines(d, col = rgb(.2,.4,.5,.25))
+  lines(obs, lwd = 3)
+  legend("topright", c("Observed", "Replicated"), col = c("black", "steelblue"), lwd = c(3,1), bty = "n")
+}
+known_teams <- as.character(team_lookup$team_short_display_name)
+prior_m1 <- prior_predict(X_scaled)
+prior_m2 <- prior_predict(X_scaled, model_df$team_id)
+plot_ppc(jags_data$y, prior_m1, "Model 1: prior predictive")
+plot_ppc(jags_data$y, prior_m2, "Model 2: prior predictive")
+pp_m1 <- predict_draws(samples_m1, X_scaled)
+pp_m2 <- predict_draws(samples_m2, X_scaled, model_df$team_short_display_name, known_teams)
+plot_ppc(jags_data$y, pp_m1$yrep, "Model 1: posterior predictive")
+plot_ppc(jags_data$y, pp_m2$yrep, "Model 2: posterior predictive")
+
+ppc_stats <- function(y, yrep, label) {
+  stats <- list(Mean = mean, SD = sd, Minimum = min, Maximum = max,
+                Upper_90 = function(x) quantile(x, .9, names = FALSE),
+                Skewness = function(x) mean((x - mean(x))^3) / sd(x)^3)
+  tibble(Model = label, Statistic = names(stats),
+         Observed = sapply(stats, function(f) f(y)),
+         Bayesian_p = sapply(stats, function(f) mean(apply(yrep, 1, f) >= f(y))))
+}
+knitr::kable(bind_rows(ppc_stats(jags_data$y, pp_m1$yrep, "Complete pooling"),
+                       ppc_stats(jags_data$y, pp_m2$yrep, "Partial pooling")),
+             digits = 3, caption = "Posterior predictive discrepancy checks")
+
+# Conditional residual spread by observed games (diagnostic only, not a predictor)
+tibble(Games = model_df$total_nba_games,
+       Residual = jags_data$y - colMeans(pp_m2$mu)) %>%
+  ggplot(aes(Games, Residual)) + geom_point(alpha = .4) +
+  geom_hline(yintercept = 0, linetype = "dashed") + theme_bw()
+```
+
+```{r}
+#| label: analysis-21
+#| include: false
+dic_m1 <- dic.samples(jags_m1, n.iter = 5000, type = "pD")
+dic_m2 <- dic.samples(jags_m2, n.iter = 5000, type = "pD")
+dic_table <- tibble(Model = c("Complete pooling", "Partial pooling"),
+                    Deviance = c(sum(dic_m1$deviance), sum(dic_m2$deviance)),
+                    Penalty = c(sum(dic_m1$penalty), sum(dic_m2$penalty))) %>%
+  mutate(DIC = Deviance + Penalty, Delta_DIC = DIC - min(DIC))
+knitr::kable(dic_table, digits = 2, caption = "Conditional DIC comparison")
+r2 <- function(pp) {
+  v <- apply(pp$mu, 1, var)
+  v / (v + pp$sigma^2)
+}
+knitr::kable(summarize_draws(cbind(Complete = r2(pp_m1), Partial = r2(pp_m2))),
+             digits = 3, caption = "In-sample Bayesian R-squared")
+```
+
+```{r}
+#| label: analysis-22
+#| include: false
+# Change one prior family at a time.
+d_tight <- jags_data_m2
+d_tight$prior_prec <- 1 # coefficient SD 1 instead of 2
+d_wide <- jags_data_m2
+d_wide$team_prec <- 1/16 # team SD prior scale 4 instead of 2
+sens_tight <- fit_model(model2_string, d_tight, fixed_m2)$samples
+sens_wide <- fit_model(model2_string, d_wide, fixed_m2)$samples
+knitr::kable(diagnostics(sens_tight), digits = 3, caption = "Tighter coefficient prior diagnostics")
+knitr::kable(diagnostics(sens_wide), digits = 3, caption = "Wider team prior diagnostics")
+sens_summary <- bind_rows(
+  summarize_draws(post_m2[, fixed_m2, drop = FALSE]) %>% mutate(Prior = "Baseline"),
+  summarize_draws(as.matrix(sens_tight)[, fixed_m2, drop = FALSE]) %>% mutate(Prior = "Tighter coefficients"),
+  summarize_draws(as.matrix(sens_wide)[, fixed_m2, drop = FALSE]) %>% mutate(Prior = "Wider team SD"))
+knitr::kable(select(sens_summary, Prior, Parameter, Mean, SD, Lower, Upper),
+             digits = 3, caption = "Sensitivity of posterior estimates and intervals")
+```
+
+```{r}
+#| label: analysis-23
+#| include: false
+train_df <- filter(model_df, entry_year <= 2017)
+test_df <- filter(model_df, entry_year >= 2020)
+stopifnot(nrow(train_df) > 0, nrow(test_df) > 0)
+X_train <- prep(train_df)
+X_test <- prep(test_df, reference = train_df)
+d_train1 <- make_data(train_df, X_train)
+d_train2 <- make_data(train_df, X_train, TRUE)
+train_teams <- levels(factor(train_df$team_short_display_name))
+train_m1 <- fit_model(model1_string, d_train1, params_m1)$samples
+train_m2 <- fit_model(model2_string, d_train2, params_m2)$samples
+knitr::kable(diagnostics(train_m1), digits = 3, caption = "Holdout Model 1 diagnostics")
+knitr::kable(slice_max(diagnostics(train_m2), Rhat, n = 10, with_ties = FALSE),
+             digits = 3, caption = "Holdout Model 2: largest R-hat values")
+set.seed(347)
+pred1 <- predict_draws(train_m1, X_test, B = 3000)
+pred2 <- predict_draws(train_m2, X_test, test_df$team_short_display_name, train_teams, B = 3000)
+score <- function(pp, y, label) {
+  m <- colMeans(pp$mu)
+  lo <- apply(pp$yrep, 2, quantile, .025)
+  hi <- apply(pp$yrep, 2, quantile, .975)
+  tibble(Model = label, RMSE = sqrt(mean((y-m)^2)), MAE = mean(abs(y-m)),
+         Coverage = mean(y >= lo & y <= hi), Mean_interval_width = mean(hi-lo))
+}
+y_test <- test_df$nba_gmsc_pg
+baseline <- mean(train_df$nba_gmsc_pg)
+knitr::kable(bind_rows(
+  tibble(Model = "Training mean benchmark", RMSE = sqrt(mean((y_test-baseline)^2)),
+         MAE = mean(abs(y_test-baseline)), Coverage = NA_real_, Mean_interval_width = NA_real_),
+  score(pred1, y_test, "Complete pooling"), score(pred2, y_test, "Partial pooling")),
+  digits = 3, caption = "Held-out predictive performance")
+knitr::kable(tibble(Training_players = nrow(train_df), Test_players = nrow(test_df),
+                    Test_players_new_team = sum(!test_df$team_short_display_name %in% train_teams)),
+             caption = "Holdout sample characteristics")
+bind_rows(tibble(Actual = y_test, Predicted = colMeans(pred1$mu), Model = "Complete pooling"),
+          tibble(Actual = y_test, Predicted = colMeans(pred2$mu), Model = "Partial pooling")) %>%
+  ggplot(aes(Predicted, Actual)) + geom_point(alpha = .5) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") + facet_wrap(~Model) + theme_bw()
+```
+
+```{r}
+#| label: analysis-24
+#| include: false
+show_player <- function(df, pp, i, label) {
+  stopifnot(length(i) == 1)
+  draws <- pp$yrep[, i]
+  print(knitr::kable(tibble(Player = df$player_name[i], Actual = df$nba_gmsc_pg[i],
+                      Predicted = mean(pp$mu[, i]), Lower = quantile(draws,.025),
+                      Upper = quantile(draws,.975)), digits = 2, caption = label))
+  hist(draws, breaks = 40, col = "lightblue", main = paste(label, df$player_name[i]),
+       xlab = "NBA Game Score per game", xlim = range(draws, df$nba_gmsc_pg[i]))
+  abline(v = df$nba_gmsc_pg[i], col = "red", lwd = 2)
+}
+i <- which(model_df$player_name == "Seth Curry")
+if (length(i) == 1) show_player(model_df, pp_m2, i, "In-sample illustration")
+candidates <- which(test_df$entry_year == 2022)
+if (!length(candidates)) candidates <- seq_len(nrow(test_df))
+i_test <- candidates[order(test_df$player_name[candidates])][1]
+show_player(test_df, pred2, i_test, "Held-out prediction")
+```
+
+```{r}
+#| label: report-values
+#| include: false
+# Report summaries derived from this render, rather than a previous MCMC run.
+f3 <- function(x) sprintf("%.3f", x)
+f2 <- function(x) sprintf("%.2f", x)
+f1 <- function(x) sprintf("%.1f", x)
+cs <- filter(coef_summary, Model == "Partial pooling")
+bval <- function(k) f3(cs$Mean[match(paste0("beta[", k, "]"), cs$Parameter)])
+CI <- function(k) {
+  i <- match(paste0("beta[", k, "]"), cs$Parameter)
+  paste0("(", f3(cs$Lower[i]), ", ", f3(cs$Upper[i]), ")")
+}
+rank2 <- rank_summary(samples_m2, "Partial pooling")
+fit_stats <- summarize_draws(cbind(Complete = r2(pp_m1), Partial = r2(pp_m2)))
+team_sd <- mean(post_m2[, "sigma_team"])
+resid_sd <- mean(post_m2[, "sigma"])
+fit_scores <- bind_rows(
+  tibble(Model = "Training mean benchmark", RMSE = sqrt(mean((y_test-baseline)^2)),
+         MAE = mean(abs(y_test-baseline)), Coverage = NA_real_, Mean_interval_width = NA_real_),
+  score(pred1, y_test, "Complete pooling"), score(pred2, y_test, "Partial pooling"))
+new_teams <- sum(!test_df$team_short_display_name %in% train_teams)
+pos_n <- table(model_df$position_group)
+player_draws <- pred2$yrep[, i_test]
+```
+
+# Abstract
+
+NBA teams invest heavily in drafting college players, but translating collegiate production into early-career professional performance remains highly uncertain. We used Bayesian regression to investigate which collegiate statistics best predict early-career NBA performance and whether accounting for a player's college program improves these projections. Using box-score data from the `hoopR` package, we matched the final collegiate seasons of 639 NCAA players (2013–2022) to their first three NBA regular seasons. Our primary response variable was average Hollinger Game Score per game across those three seasons, modeled using six collegiate statistics: points per game, steals plus blocks ("stocks") per game, assist-to-turnover ratio, smoothed free-throw percentage, smoothed three-point percentage, and minutes per game, alongside position indicators. We fit both a completely pooled Bayesian linear regression and a hierarchical model with partially pooled intercepts for each college program in JAGS using weakly informative priors. Points per game, stocks per game, and assist-to-turnover ratio were positively associated with subsequent NBA performance. Partial pooling improved in-sample fit, reducing DIC from 3329.39 to 3284.16 and increasing Bayesian $R^2$ from 0.092 to 0.209. The estimated between-program standard deviation of 1.088 indicated meaningful variation across colleges after accounting for individual statistics and position. However, both models achieved similar predictive accuracy on held-out entry cohorts, suggesting that accounting for college-level differences improves in-sample fit without necessarily improving forecasts for unseen players.
+
+# Introduction
+
+All 30 NBA teams draft with the intention of either creating a superstar or a reliable rotation player. 80% of NBA players come out of the NCAA, but only about 1% of the NCAA talent actually makes it to the league (*NCAA.com*). That makes prospect evaluation a very difficult forecasting exercise. The level of competition, the role of the player, and the development environment all vary dramatically from one D1 program to another. A 20-point-per-game average at a mid-major is not in the same context as a 14-point-per-game average at Kentucky.
+
+Bayesian modeling is well suited to this problem because it naturally quantifies uncertainty in every prospect projection. Although a handful of collegiate programs contribute dozens of players to our sample, 108 of the 150 programs represented contribute fewer than five players, with 53 represented by only one player. Partial pooling allows us to estimate systematic program differences while reducing the influence of noisy estimates from small-sample schools. Specifically, this project addresses three core research questions:
+
+1.  Which collegiate box-score statistics best predict early-career NBA performance?
+2.  After accounting for individual statistics, how does early-career NBA performance vary by college program and position?
+3.  Does a hierarchical partial pooling model improve upon a completely pooled model in-sample and out-of-sample?
+
+# Methods
+
+## Data Preparation and Variable Selection
+
+We gathered the NCAA (2013-2022) and NBA (2008-2025) player box scores via the hoopR package in R. For each NCAA player, we identified their final NCAA season (required at least 10 games played and 200 total minutes) and then matched them to their first three NBA regular season (`season_type == 2`) appearances by player name and NBA entry year. Following the resolution of duplicate player-game records and same-name player clashes (Tony Mitchell, Jalen Johnson, Jaylin Williams being a few examples), our final matched sample comprised $N=639$ players from $J=150$ NCAA programs. Players were matched by name and inferred NBA entry year, calculated as the year preceding their first observed NBA regular-season appearance. The sample was restricted to players whose final observed collegiate season coincided with this inferred entry year. The unmatched NBA players might reflect international recruits or players who went straight from high school and were therefore outside the scope of the study.
+
+Our six college predictors were chosen to capture both offensive and defensive production: points per game, stocks per game (steals + blocks), assist-to-turnover ratio, free-throw percentage, three-point percentage, and minutes per game, along with positional indicators (guard, forward, center). We consolidated collegiate position classifications into three categories: guard, forward, and center, assigning hybrid positions their first listed category. Each player was assigned their most frequently recorded position during their final collegiate season. The only missing position, belonging to TyTy Washington Jr., was resolved manually using Kentucky’s collegiate roster. To reduce the influence of small shooting samples, we modeled shooting percentages using Beta-Binomial smoothing. We assigned $Beta(14,6)$ and $Beta(7,13)$ priors to free-throw and three-point shooting probabilities, with prior means of $0.70$ and $0.35$ and prior strengths of 20 attempts. The resulting posterior means were used as predictors in the regression models. We pondered three candidate measures of NBA performance: Game Score per game, Game Score per 36 minutes, and log total NBA minutes. Following exploratory analysis, we selected Game Score per game as the primary response variable for both Bayesian regression models. Of course, because our data are restricted to players who have actually entered the NBA, our models estimate early-career NBA production given league entry rather than the probability of being selected.
+
+## Exploratory Data Analysis
+
+```{r}
+#| label: tbl-descriptive
+#| echo: false
+knitr::kable(summary_stats, digits = 2, caption = "Descriptive statistics")
+```
+
+As part of our exploratory data analysis, we examined pairwise correlations between collegiate predictors and candidate NBA outcomes (@fig-correlations). Most correlations were relatively weak, suggesting that no individual collegiate box-score statistic is sufficient to explain early-career NBA performance. Points per game and stocks per game exhibited the strongest positive bivariate associations with NBA Game Score per game, while stocks per game showed a somewhat stronger association with Game Score per 36 minutes. These findings motivated a multivariate regression approach that accounts for relationships among the explanatory variables.
+
+```{r}
+#| label: fig-correlations
+#| echo: false
+#| fig-cap: "Correlations between collegiate predictors and candidate NBA outcomes."
+#| fig-width: 7
+#| fig-height: 4.2
+#| fig-align: center
+ggplot(response_cor_df, aes(x = response, y = predictor,fill = correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(correlation, 2)), size = 4) +
+  scale_fill_gradient2(
+    low = "firebrick",
+    mid = "white",
+    high = "steelblue",
+    midpoint = 0,
+    limits = c(-1, 1)) +
+  labs(title = "Collegiate Performance and NBA Success", x = NULL, y = NULL,
+       fill = "Correlation") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  scale_x_discrete(labels = function(x) stringr::str_wrap(x, width = 15))
+```
+
+We also inspected scatterplots of each collegiate predictor against early career NBA Game Score per game (@fig-relationships). Points per game and stocks per game both showed clear positive linear trends; the other predictors were reasonably linear with no obvious curvature. Per 36 Game Score was the most visually linear and had the least floor clustering near zero, but we selected per-game Game Score (`nba_gmsc_pg`) as our primary response because it captures both individual production and playing opportunity, two important factors of early-career NBA success. Unlike Game Score per 36 minutes, it does not extrapolate production rates for players with few professional minutes.
+
+```{r}
+#| label: fig-relationships
+#| echo: false
+#| fig-cap: "Collegiate performance and early-career NBA Game Score per game."
+#| fig-width: 7
+#| fig-height: 5
+#| fig-align: center
+plot_relationships("nba_gmsc_pg")
+```
+
+Finally, we explored outcome differences across the top 10 most-represented collegiate programs (@fig-colleges). Substantial variation in median NBA Game Score and spread across programs, combined with the fact that many schools in the full dataset have very few NBA alumni, motivated a hierarchical partial pooling specification.
+
+```{r}
+#| label: fig-colleges
+#| echo: false
+#| fig-cap: "NBA Game Score per game by the ten most-represented collegiate programs."
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-align: center
+model_df %>%
+  filter(team_short_display_name %in% top_10) %>%
+  ggplot(aes(x = reorder(team_short_display_name, nba_gmsc_pg, median),
+             y = nba_gmsc_pg)) +
+  geom_boxplot(fill = "lightblue") +
+  geom_jitter(width = 0.15, alpha = 0.4) + coord_flip() +
+  labs(title = "NBA Game Score by College", x = "College", y = "Game Score per game") +
+  theme_bw()
+```
+
+## Bayesian Model Specification and Validation
+
+Prior to modeling, we standardized the six continuous predictors to have a mean of 0 and a standard deviation of 1 so that regression slopes could be compared on a common scale and MCMC sampling would mix efficiently. Position indicators were left unstandardized with guards serving as the reference category.
+
+**Model 1 (Complete pooling).** We assumed a single shared intercept across college programs:
+
+$$y_i \sim N(\alpha+\mathbf{x}_i^\top\boldsymbol\beta,\sigma^2).$$
+
+We assigned weakly informative priors $\alpha\sim N(8,5^2)$, $\beta_p\sim N(0,2^2)$ for all eight coefficients, and $\sigma\sim N^+(0,5^2)$, where $N^+$ denotes a normal distribution truncated below zero. The intercept prior center of eight was a provisional assumption for a guard with average collegiate statistics.
+
+**Model 2 (Partial pooling).** Each college program has its own intercept drawn from a shared population distribution. Let $j[i]$ denote the program attended by player $i$. We used a non-centered parameterization:
+
+$$\begin{aligned}
+y_i &\sim N(\alpha_{j[i]}+\mathbf{x}_i^\top\boldsymbol\beta,\sigma^2),\\
+\alpha_j &= \mu_\alpha+\sigma_{\text{team}}z_j,\qquad z_j\sim N(0,1).
+\end{aligned}$$
+
+We retained the same priors on $\boldsymbol\beta$ and $\sigma$, assigned $\mu_\alpha\sim N(8,5^2)$, and used $\sigma_{\text{team}}\sim N^+(0,2^2)$.
+
+Both models were fit in JAGS using 3 MCMC chains with 1,000 adaptation iterations, 2,000 burn-in iterations, and 5,000 post-burn-in iterations per chain. To evaluate model adequacy, we conducted posterior predictive checks by simulating replicated datasets from the joint posterior distribution and comparing their summary statistics and densities against the observed NBA Game Score distribution. We also performed a prior sensitivity analysis by re-estimating Model 2 under tighter slope priors $(SD=1)$ and a wider between-team prior $(scale=4)$ to verify that posterior inferences were driven by the data. Finally, to assess out-of-sample predictive accuracy, we fit both models on players entering the NBA from 2013–2017 and evaluated projections on the held-out 2020–2022 cohorts, omitting 2018–2019 so the three-year NBA outcome windows would not overlap.
+
+# Results
+
+Both the complete-pooling and partial-pooling models exhibited satisfactory MCMC convergence, with Gelman--Rubin statistics close to $1.00$ across all parameters, effective sample sizes of several thousand for the population-level parameters, and well-mixed trace plots. Autocorrelation in the between-program and residual standard deviation parameters also decayed relatively quickly.
+
+As shown in @fig-coefficients, posterior coefficient estimates were largely consistent between models. Because the six continuous predictors were standardized, their coefficients represent the expected change in NBA Game Score per game associated with a one-standard-deviation increase in the corresponding collegiate statistic, holding the other predictors constant. In the partial pooling model (Model 2), points per game had the strongest positive association with early-career NBA Game Score, with a posterior mean of $1.187$ ($95\%$ CI: $(0.806, 1.570)$) and a $0.969$ posterior probability of having the largest absolute coefficient among continuous predictors. Stocks per game ($\text{mean} = 0.757$, $95\%$ CI: $(0.481, 1.027)$) and assist-to-turnover ratio ($\text{mean} = 0.360$, $95\%$ CI: $(0.054, 0.672)$) also showed positive associations, whereas collegiate minutes per game exhibited a negative conditional association ($\text{mean} = -0.670$, $95\%$ CI: $(-1.067, -0.274)$). Free-throw percentage ($\text{mean} = -0.130$, $95\%$ CI: $(-0.430, 0.172)$) and three-point percentage ($\text{mean} = -0.080$, $95\%$ CI: $(-0.347, 0.189)$) both had $95\%$ credible intervals containing zero.
+
+```{r}
+#| label: fig-coefficients
+#| echo: false
+#| fig-cap: "Posterior coefficient means and 95% credible intervals for both models."
+#| fig-width: 7
+#| fig-height: 4.8
+#| fig-align: center
+ggplot(coef_summary, aes(x = Predictor, y = Mean, color = Model)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(ymin = Lower, ymax = Upper), position = position_dodge(width = .5)) +
+  coord_flip() + labs(x = NULL, y = "Change in NBA Game Score per game") + theme_bw()
+```
+
+For the positional contrasts relative to guards, forwards showed virtually no baseline difference ($\text{mean} = 0.028$, $95\%$ CI: $(-0.573, 0.643)$), whereas centers had a noticeably lower expected Game Score after accounting for collegiate box-score statistics and program effects ($\text{mean} = -1.541$, $95\%$ CI: $(-2.711, -0.392)$). However, centers comprised only 37 of the 639 matched players, which might contribute to the greater posterior uncertainty surrounding this estimate.
+
+In Model 2, the between-college standard deviation was estimated at $\sigma_{\text{team}} = 1.087$ ($95\%$ CI: $(0.768, 1.437)$), compared to a player-level residual standard deviation of $\sigma = 3.035$ ($95\%$ CI: $(2.864, 3.226)$). The posterior mean residual intraclass correlation coefficient (ICC) was $0.116$, indicating that approximately $11.6\%$ of the residual variation in NBA Game Score was associated with differences between collegiate programs after accounting for individual statistics and position. Partial pooling shrinks program-specific intercepts toward the population-level intercept ($\mu_{\alpha} = 4.365$, $95\%$ CI: $(3.923, 4.806)$), with programs such as Kentucky and Duke exhibiting posterior mean intercepts above this baseline (Figure 5). Overall, partial pooling substantially improved in-sample fit over complete pooling, reducing DIC from $3329.50$ to $3284.16$ ($\Delta\text{DIC} = 45.34$) and more than doubling in-sample Bayesian $R^2$ from $0.094$ ($95\%$ CI: $(0.055, 0.138)$) to $0.208$ ($95\%$ CI: $(0.149, 0.268)$).
+
+```{r}
+#| label: fig-teams
+#| echo: false
+#| fig-cap: "Posterior intercepts for the 15 most-represented collegiate programs."
+#| fig-width: 7
+#| fig-height: 5.5
+#| fig-align: center
+team_summary %>% slice_max(n, n = 15, with_ties = FALSE) %>%
+  ggplot(aes(x = reorder(team_short_display_name, Mean), y = Mean)) +
+  geom_hline(yintercept = mean(post_m2[, "mu_alpha"]), linetype = "dashed") +
+  geom_pointrange(aes(ymin = Lower, ymax = Upper), color = "steelblue") +
+  coord_flip() + labs(title = "Posterior team intercepts", x = NULL,
+                      y = "Expected Game Score per game for reference player") + theme_bw()
+```
+
+Prior predictive simulations produced a considerably wider range of Game Scores than was observed in the data, signaling that our prior specifications were relatively scattered when considered jointly. Posterior predictive checks showed that while both models accurately reproduced the observed mean and standard deviation, the constant-variance Normal likelihood struggled to capture the right-skewed upper tail of high-performing NBA stars (@fig-ppc; Bayesian predictive p-values near 0 for skewness and maximum).
+
+```{r}
+#| label: fig-ppc
+#| echo: false
+#| fig-cap: "Observed and posterior predictive Game Score distributions."
+#| fig-width: 7.3
+#| fig-height: 3.5
+#| fig-align: center
+par(mfrow = c(1,2), mar = c(4,4,3,1))
+plot_ppc(jags_data$y, pp_m1$yrep, "Complete pooling")
+plot_ppc(jags_data$y, pp_m2$yrep, "Partial pooling")
+par(mfrow = c(1,1))
+```
+
+Sensitivity analyses confirmed that posterior estimates remained stable under tighter slope priors $(SD=1)$ and a wider between-team prior $(scale=4)$, with the Center contrast exhibiting the largest shift. Finally, on the retrospective 2020–2022 holdout sample (including individual prospect illustrations such as Seth Curry in-sample and held-out 2022 entrants), complete pooling and partial pooling achieved nearly identical out-of-sample predictive accuracy and interval coverage, confirming that individual box-score metrics remain the primary driver when forecasting unseen cohorts.
+
+To illustrate the uncertainty associated with individual player projections, we examined AJ Green, a member of the held-out 2022 entry cohort. The hierarchical model predicted an average NBA Game Score of $3.66$, compared with an observed value of $4.13$. Even though his observed performance fell within the $95\%$ posterior predictive interval $(-2.73, 9.74)$, the width of the interval signifies considerable uncertainty when projecting individual player performance.
+
+# Discussion
+
+Our results suggest that individual collegiate box-score production contains meaningful information about early-career NBA performance, though considerable uncertainty is present when projecting individual performance. Points per game had the strongest conditional association with NBA Game Score, followed by stocks per game among positive coefficients. The positive association with assist-to-turnover ratio also implies that evaluating prospects requires looking beyond scoring to consider defensive production, playmaking, and ball security. Interestingly, neither free-throw percentage nor three-point percentage exhibited a clear conditional association with early-career NBA Game Score. This does not necessarily imply that shooting ability is unimportant at the professional level, but rather that collegiate shooting percentages alone may not provide much additional information about overall NBA production after accounting for the other predictors.
+
+The hierarchical model revealed meaningful differences across collegiate programs even after controlling for individual stats and position. However, these differences may reflect many factors including recruiting quality, level of competition, player development, and characteristics not captured by our explanatory variables. As Game Score per game reflects both individual production and playing opportunity, program-level differences may also be associated with how readily players transition into NBA rotations. Our analysis cannot distinguish among these explanations or establish that attending a particular collegiate program directly improves professional performance.
+
+Interestingly, while partial pooling clearly improved in-sample fit ($\Delta\text{DIC} = 45.34$, Bayesian $R^2=0.208$ vs. $0.094$), both models performed similarly on the 2020–2022 holdout set. Because most colleges in our dataset sent only one or two players to the NBA, unseen or small-sample schools are shrunk almost entirely back to the league-wide intercept , meaning individual box-score statistics carry most of the predictive weight for out-of-sample prospects. Another notable finding was the negative partial slope on collegiate minutes per game $(min=-0.670)$. Holding scoring, stocks, and shooting efficiency constant, playing heavier college minutes predicted a lower early-career NBA Game Score. This likely reflects a selection effect in which multi-year college role players log heavy minutes with lower usage, whereas elite one-and-done lottery prospects often produce high box-score totals in fewer minutes alongside talented college teammates.
+
+Several limitations of our data and model specifications should also be noted:
+
+1.  **Conditioning and omitted draft context:** Our dataset is restricted to NCAA players who reached the NBA, so our predictions estimate early-career production conditional on making the league rather than draft probability, and they omit pre-draft attributes such as age/class year, physical measurements, conference strength, and draft position.
+
+2.  **Distributional skewness** Our posterior predictive checks showed that a constant-variance Normal likelihood under-represents the right-skewed tail of breakout NBA stars, and residual diagnostics showed wider variance for players with very few NBA appearances. Future extensions could improve tail fit and prediction interval calibration by adopting a skewed or Student-t likelihood and weighting residual variance by total NBA games played.
+
+# Conclusion
+
+In this project, we used Bayesian regression to examine how collegiate basketball performance translates to early-career NBA success and whether accounting for college program differences improves player projections. We found that individual box-score production, led by points per game, stocks per game, and assist-to-turnover ratio, is positively associated with Years 1-3 NBA Game Score, whereas heavy collegiate minutes carry a negative partial effect once production is held constant. Comparing models, hierarchical partial pooling uncovered meaningful variation across college programs and substantially improved in-sample fit over complete pooling, though individual player noise still dominated out-of-sample forecasting accuracy. Overall, this Bayesian framework provides a principled tool for evaluating NBA prospects by combining individual collegiate statistics and program context while explicitly quantifying the uncertainty of transitioning to the professional level.
+
+# References
+
+Gilani, S. (2024). *hoopR: Access Men's Basketball Play by Play Data*. R package. <https://hoopr.sportsdataverse.org/>
+
+Gelman, A., Goodrich, B., Gabry, J., & Vehtari, A. (2019). R-squared for Bayesian regression models. *The American Statistician, 73*(3), 307–309.
+
+Pekale, Z. (2020, December 21). *Colleges with the most players on 2020-21 NBA opening day rosters.* <https://NCAA.com>
+
+Albert, J., & Hu, J. (2020). *Probability and Bayesian modeling.* CRC Press.
+
+# Appendix
+
+## Hollinger Game Score formula
+
+$$\begin{aligned}
+GmSc={}&PTS+0.4FGM-0.7FGA-0.4(FTA-FTM)\\
+&+0.7ORB+0.3DRB+STL+0.7AST+0.7BLK\\
+&-0.4PF-TOV.
+\end{aligned}$$
+
+## Supplementary diagnostics
+
+```{r}
+#| label: tbl-diagnostics1
+#| echo: false
+knitr::kable(diag_m1, digits = 3, caption = "Complete pooling convergence diagnostics")
+```
+
+```{r}
+#| label: tbl-diagnostics2
+#| echo: false
+knitr::kable(filter(diag_m2, Parameter %in% fixed_m2), digits = 3, caption = "Partial pooling convergence diagnostics")
+```
+
+```{r}
+#| label: fig-traces
+#| echo: false
+#| fig-cap: "Selected traceplots and posterior densities."
+#| fig-width: 7
+#| fig-height: 7
+#| fig-align: center
+plot(samples_m1[, c("alpha", "beta[1]", "beta[2]", "sigma")])
+plot(samples_m2[, c("mu_alpha", "sigma_team", "beta[1]", "beta[2]", "sigma")])
+```
+
+```{r}
+#| label: tbl-ppc
+#| echo: false
+knitr::kable(bind_rows(ppc_stats(jags_data$y, pp_m1$yrep, "Complete pooling"), ppc_stats(jags_data$y, pp_m2$yrep, "Partial pooling")), digits = 3, caption = "Posterior predictive discrepancy checks")
+```
+
+```{r}
+#| label: fig-prior
+#| echo: false
+#| fig-cap: "Prior predictive checks."
+#| fig-width: 7.3
+#| fig-height: 3.5
+#| fig-align: center
+par(mfrow = c(1,2), mar = c(4,4,3,1))
+plot_ppc(jags_data$y, prior_m1, "Complete pooling")
+plot_ppc(jags_data$y, prior_m2, "Partial pooling")
+par(mfrow = c(1,1))
+```
+
+```{r}
+#| label: tbl-sensitivity
+#| echo: false
+knitr::kable(select(sens_summary, Prior, Parameter, Mean, Lower, Upper), digits = 3, caption = "Prior sensitivity analysis")
+```
+
+```{r}
+#| label: tbl-holdout
+#| echo: false
+knitr::kable(fit_scores %>% mutate(Coverage = ifelse(is.na(Coverage), "—", paste0(round(100*Coverage,1), "%"))) %>% rename(`95% coverage` = Coverage, `Interval width` = Mean_interval_width), digits = 3, caption = "Held-out predictive performance")
+```
+
+```{r}
+#| label: fig-holdout
+#| echo: false
+#| fig-cap: "Actual versus predicted Game Score for held-out players."
+#| fig-width: 7
+#| fig-height: 4
+#| fig-align: center
+bind_rows(tibble(Actual = y_test, Predicted = colMeans(pred1$mu), Model = "Complete pooling"),
+          tibble(Actual = y_test, Predicted = colMeans(pred2$mu), Model = "Partial pooling")) %>%
+  ggplot(aes(Predicted, Actual)) + geom_point(alpha = .5) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") + facet_wrap(~Model) + theme_bw()
+```
+
+```{r}
+#| label: fig-player
+#| echo: false
+#| fig-cap: "Posterior predictive distribution for the selected held-out player; red line indicates the observed outcome."
+#| fig-width: 7
+#| fig-height: 3.8
+#| fig-align: center
+hist(player_draws, breaks = 40, col = "lightblue", main = test_df$player_name[i_test], xlab = "NBA Game Score per game", xlim = range(player_draws, test_df$nba_gmsc_pg[i_test]))
+abline(v = test_df$nba_gmsc_pg[i_test], col = "red", lwd = 2)
+```
+
+
+**AI Use Log**
+
+**Prompt:**
+
+I have this chunk of code right now:
+
+summary_stats \<- model_df %\>% select(all_of(predictors), total_nba_min, all_of(responses)) %\>% pivot_longer(cols = everything(), names_to = "Variable", values_to = "Value") %\>% group_by(Variable) %\>% summarise(Mean = mean(Value), SD = sd(Value), Median = median(Value), Min = min(Value), Max = max(Value), .groups = "drop") \# Turn summary statistics into a table knitr::kable(summary_stats, digits = 2, caption = "Descriptive Statistics")
+
+I would like to replace variable names with more readable labels. How should I do so?
+
+**Response:**
+
+The simplest approach is to use mutate() with recode() after calculating the summary statistics. This allows you to change the display labels without modifying the original variable names in model_df or affecting any subsequent modeling.
+
+Option 2: Create a reusable variable label dictionary. I would recommend this approach for your final project, particularly if you want consistent labeling across descriptive statistics, regression tables, and plots. Define your labels near the beginning of your code: variable_labels \<- c("total_nba_min" = "Total NBA Minutes", "ppg" = "Points per Game", "apg" = "Assists per Game", "rpg" = "Rebounds per Game", "fg_pct" = "Field Goal Percentage") Your complete descriptive statistics chunk would then become: \# Descriptive statistics summary_stats \<- model_df %\>% select(all_of(predictors), total_nba_min, all_of(responses)) %\>% pivot_longer(cols = everything(), names_to = "Variable", values_to = "Value") %\>% group_by(Variable) %\>% summarise(Mean = mean(Value), SD = sd(Value), Median = median(Value), Min = min(Value), Max = max(Value), .groups = "drop") %\>% mutate(Variable = recode(Variable, !!!variable_labels)) \# Turn summary statistics into a table knitr::kable(summary_stats, digits = 2, caption = "Descriptive Statistics") The !!! operator unpacks your named vector into individual arguments for recode().
+
+**Implementation:** We decided to use a variable label dictionary, along with the !!! operator in order to present a more user-friendly table.
 
